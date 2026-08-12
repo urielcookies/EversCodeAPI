@@ -92,20 +92,34 @@ def _normalize_job(raw: dict, source: str) -> dict:
     }
 
 
-async def fetch_indeed_jobs(keywords: list[str], location: str = "", remote: bool = False) -> list[dict]:
-    """Scrape Indeed jobs via Apify actor borderline/indeed-scraper (PPR)."""
-    query = " ".join(keywords)
-    if remote:
-        query += " remote"
+async def fetch_indeed_jobs(
+    keywords: list[str],
+    location: str = "",
+    remote: str | None = None,
+    radius: str | None = None,
+    max_rows: int | None = None,
+) -> list[dict]:
+    """Scrape Indeed jobs via Apify actor borderline/indeed-scraper (PPR).
 
+    `remote` is the actor's own filter and accepts only "remote" or "hybrid" — there is
+    no on-site value, so pass None to leave the search unfiltered. `radius` is the
+    actor's string enum: "0", "5", "10", "15", "25", "35", "50", "100".
+    """
     run_input = {
         "country": "us",
-        "query": query,
-        "location": location,
-        "maxRows": settings.EVER_APPLY_MAX_JOBS,
+        "query": " ".join(keywords),
+        "location": location or "",
+        "maxRows": max_rows or settings.EVER_APPLY_MAX_JOBS,
         "fromDays": "1",
-        "saveOnlyUniqueJobs": True,
+        "enableUniqueJobs": True,
     }
+
+    # Only send the optional filters when set — the actor's enums reject empty strings
+    if remote:
+        run_input["remote"] = remote
+    if radius:
+        run_input["radius"] = radius
+
     run = apify.actor("borderline/indeed-scraper").call(run_input=run_input)
     items = apify.dataset(run["defaultDatasetId"]).iterate_items()
     jobs = [_normalize_job(item, "indeed") for item in items]

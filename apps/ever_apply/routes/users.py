@@ -7,7 +7,7 @@ from urllib.parse import urlparse
 from core.config import settings
 from core.database import get_db
 from apps.ever_apply.models import User
-from apps.ever_apply.schemas import UserRead, UserPreferenceRead, UserPreferencesUpdate, ParsedDataUpdate, UserUpdate
+from apps.ever_apply.schemas import UserRead, UserPreferenceRead, UserPreferencesUpdate, ParsedDataUpdate, UserUpdate, WorkType
 from apps.ever_apply.services.clerk import get_current_clerk_user
 from apps.ever_apply.services.resume import upload_resume, delete_resume, extract_text, parse_resume
 from apps.ever_apply.services.ats_resume import _r2_client
@@ -72,8 +72,24 @@ async def update_preferences(
 
     # Merge new values into existing preferences
     current = user.preferences or {}
-    updates = body.model_dump(exclude_unset=True)
-    user.preferences = {**current, **updates}
+    updates = body.model_dump(exclude_unset=True, mode="json")
+    merged = {**current, **updates}
+
+    # The pre-rename key is dropped on write — work_type is authoritative from here on
+    merged.pop("remote_type", None)
+
+    # "all" searches remote anywhere PLUS local within radius, so it needs somewhere to
+    # search from. Checked against the merged result, not the body — the dashboard saves
+    # single keys like {"min_match_score": 70} that say nothing about work_type.
+    if merged.get("work_type") == WorkType.ALL.value and not (
+        merged.get("preferred_location") or ""
+    ).strip():
+        raise HTTPException(
+            status_code=422,
+            detail="preferred_location is required when work_type is 'all'",
+        )
+
+    user.preferences = merged
 
     await db.commit()
     await db.refresh(user)

@@ -2,7 +2,7 @@ import enum
 from uuid import UUID
 from datetime import datetime
 from typing import Optional
-from pydantic import BaseModel
+from pydantic import AliasChoices, BaseModel, Field, model_validator
 from apps.ever_apply.models import MatchStatus, RemoteType, Seniority
 
 
@@ -15,6 +15,18 @@ class RadiusMiles(int, enum.Enum):
     HUNDRED = 100
 
 
+class WorkType(str, enum.Enum):
+    """What arrangement the user is looking for.
+
+    Distinct from models.RemoteType, which describes a JOB's actual arrangement, has
+    only three values and backs a Postgres enum — a job is never "all".
+    """
+    REMOTE = "remote"
+    HYBRID = "hybrid"
+    ONSITE = "onsite"
+    ALL = "all"  # remote anywhere, PLUS hybrid/onsite within radius of the location
+
+
 class ParsedData(BaseModel):
     name: Optional[str] = None
     skills: list[str]
@@ -25,7 +37,7 @@ class ParsedData(BaseModel):
 
 
 class UserPreferenceRead(BaseModel):
-    remote_type: Optional[RemoteType] = None
+    work_type: Optional[WorkType] = None
     salary_min: Optional[int] = None
     salary_max: Optional[int] = None
     salary_enabled: bool = False
@@ -33,6 +45,18 @@ class UserPreferenceRead(BaseModel):
     radius_miles: Optional[RadiusMiles] = None
     exclude_clearance: bool = False
     min_match_score: Optional[int] = None
+
+    # DEPRECATED mirror of work_type. A browser still running the pre-rename frontend
+    # reads `remote_type`; without this it would see nothing, fall back to its "remote"
+    # default, and silently overwrite the user's real choice on the next save.
+    # Remove once the frontend has shipped work_type.
+    remote_type: Optional[WorkType] = None
+
+    @model_validator(mode="after")
+    def _mirror_legacy_key(self):
+        if self.work_type and not self.remote_type:
+            self.remote_type = self.work_type
+        return self
 
 
 class UserUpdate(BaseModel):
@@ -48,7 +72,11 @@ class ParsedDataUpdate(BaseModel):
 
 
 class UserPreferencesUpdate(BaseModel):
-    remote_type: Optional[RemoteType] = None
+    # Accepts the old `remote_type` key too, so a browser running the pre-rename
+    # frontend keeps working. Normalizes to work_type on the way in.
+    work_type: Optional[WorkType] = Field(
+        default=None, validation_alias=AliasChoices("work_type", "remote_type")
+    )
     salary_min: Optional[int] = None
     salary_max: Optional[int] = None
     salary_enabled: Optional[bool] = None

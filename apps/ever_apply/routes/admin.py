@@ -73,6 +73,7 @@ async def cleanup_jobs(db: AsyncSession = Depends(get_db)):
 async def trigger_fetch(db: AsyncSession = Depends(get_db)):
     from apps.ever_apply.services.scraper import fetch_indeed_jobs
     from apps.ever_apply.services.scoring import score_match
+    from apps.ever_apply.services.preferences import build_search_plans, work_type, work_type_allowed
 
     # Fetch all users who have a parsed resume
     users_result = await db.execute(
@@ -93,12 +94,23 @@ async def trigger_fetch(db: AsyncSession = Depends(get_db)):
         # User-specific keywords from their parsed titles
         keywords = list(dict.fromkeys(user.parsed_data.get("titles", [])))[:5] or ["software engineer", "developer"]
 
-        # Location: only pass it for onsite/hybrid users
         prefs = user.preferences or {}
-        remote_pref = prefs.get("remote_type")
-        location = prefs.get("preferred_location", "") if remote_pref in ("onsite", "hybrid") else ""
+        pref = work_type(prefs)
 
-        jobs = await fetch_indeed_jobs(keywords, location, remote=remote_pref == "remote")
+        # "all" needs two searches (remote anywhere + local within radius), so split the
+        # budget between them rather than doubling Apify spend
+        plans = build_search_plans(prefs)
+        max_rows = max(1, settings.EVER_APPLY_MAX_JOBS // len(plans))
+
+        jobs = []
+        for plan in plans:
+            jobs += await fetch_indeed_jobs(
+                keywords,
+                location=plan["location"],
+                remote=plan["remote"],
+                radius=plan["radius"],
+                max_rows=max_rows,
+            )
         total_jobs += len(jobs)
 
         for job_data in jobs:
@@ -122,8 +134,8 @@ async def trigger_fetch(db: AsyncSession = Depends(get_db)):
             if not summary or not description:
                 continue
 
-            # Remote type filter
-            if remote_pref and job.remote_type and job.remote_type != remote_pref:
+            # Remote type filter — "all" lets everything through
+            if not work_type_allowed(job.remote_type, pref):
                 continue
 
             if prefs.get("exclude_clearance") and requires_clearance(description):
@@ -168,6 +180,7 @@ async def trigger_fetch(db: AsyncSession = Depends(get_db)):
 @router.post("/score-jobs", dependencies=[Depends(verify_admin_key)])
 async def trigger_score(db: AsyncSession = Depends(get_db)):
     from apps.ever_apply.services.scoring import score_match
+    from apps.ever_apply.services.preferences import location_allowed, work_type, work_type_allowed
 
     users_result = await db.execute(
         select(User).where(User.parsed_data.isnot(None))
@@ -195,18 +208,18 @@ async def trigger_score(db: AsyncSession = Depends(get_db)):
 
         unscored_jobs = [j for j in jobs if j.id not in matched_job_ids]
 
+        prefs = user.preferences or {}
+        pref = work_type(prefs)
+
         for job in unscored_jobs:
             # Skip jobs that don't match user's remote preference
-            remote_pref = (user.preferences or {}).get("remote_type")
-            if remote_pref and job.remote_type and job.remote_type != remote_pref:
+            if not work_type_allowed(job.remote_type, pref):
                 continue
 
-            # For onsite/hybrid, filter by preferred_location (city/state string match)
-            preferred_location = (user.preferences or {}).get("preferred_location")
-            if remote_pref in ("onsite", "hybrid") and preferred_location and job.location:
-                city = preferred_location.split(",")[0].strip().lower()
-                if city not in job.location.lower():
-                    continue
+            # For onsite/hybrid/all, filter by preferred_location (city/state string
+            # match). Under "all", remote jobs are exempt — they aren't location-bound.
+            if not location_allowed(job.remote_type, job.location, prefs):
+                continue
 
             summary = user.parsed_data.get("summary", "")
             skills = ", ".join(user.parsed_data.get("skills", []))
