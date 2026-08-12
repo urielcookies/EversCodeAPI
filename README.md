@@ -42,7 +42,7 @@ cp .env.example .env
 
 ```bash
 # Option A: Docker (starts FastAPI + PostgreSQL together)
-docker-compose up --build
+docker compose up --build
 
 # Option B: Local uvicorn (requires a running PostgreSQL instance)
 uvicorn main:app --reload
@@ -107,12 +107,12 @@ Migrations are handled by Alembic. The `Dockerfile` runs `alembic upgrade head` 
 
 ### Apply migrations locally
 
-> Docker must be running before any Alembic command. Start it with `docker-compose up -d` if it isn't already.
+> Docker must be running before any Alembic command. Start it with `docker compose up -d` if it isn't already.
 
 ```bash
 # Applies all pending migrations to bring the DB schema up to date with your models.
 # "head" means the latest migration. Safe to run when already up to date — it does nothing.
-docker-compose exec web alembic upgrade head
+docker compose exec web alembic upgrade head
 ```
 
 ### After changing a model
@@ -121,10 +121,10 @@ Any time you add, remove, or modify a column or table, generate a new migration:
 
 ```bash
 # Docker must be running
-docker-compose up -d
+docker compose up -d
 
-docker-compose exec web alembic revision --autogenerate -m "describe_your_change"
-docker-compose exec web alembic upgrade head
+docker compose exec web alembic revision --autogenerate -m "describe_your_change"
+docker compose exec web alembic upgrade head
 ```
 
 Alembic diffs your SQLAlchemy models against the current DB state and writes the migration file automatically. Review it in `alembic/versions/` before applying.
@@ -132,7 +132,7 @@ Alembic diffs your SQLAlchemy models against the current DB state and writes the
 ### Roll back the last migration
 
 ```bash
-docker-compose exec web alembic downgrade -1
+docker compose exec web alembic downgrade -1
 ```
 
 ---
@@ -173,8 +173,8 @@ admin.add_view(YourModelAdmin)
 4. Generate and apply the migration:
 
 ```bash
-docker-compose exec web alembic revision --autogenerate -m "add_your_app_tables"
-docker-compose exec web alembic upgrade head
+docker compose exec web alembic revision --autogenerate -m "add_your_app_tables"
+docker compose exec web alembic upgrade head
 ```
 
 ---
@@ -284,13 +284,13 @@ That's all that's needed. Repeat step 3 for any route (create, update, delete) y
 
 ```bash
 # Build and start both services (FastAPI + PostgreSQL)
-docker-compose up --build
+docker compose up --build
 
 # Run in background
-docker-compose up --build -d
+docker compose up --build -d
 
 # Tear down (keeps postgres_data volume)
-docker-compose down
+docker compose down
 ```
 
 The `web` service `DATABASE_URL` is automatically set to point at the `db` service inside Docker — no manual change needed.
@@ -333,7 +333,7 @@ Use these values to connect to the local Docker PostgreSQL instance:
 | Username | `urielcookies` |
 | Password | *(see `POSTGRES_PASSWORD` in your `.env`)* |
 
-> Make sure Docker is running (`docker-compose up -d`) before connecting.
+> Make sure Docker is running (`docker compose up -d`) before connecting.
 
 ---
 
