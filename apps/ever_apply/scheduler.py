@@ -196,11 +196,22 @@ async def fetch_and_score():
 
 MT = "America/Denver"
 
-# Weekdays — cleanup before fetch, then fetch + score twice a day
-scheduler.add_job(cleanup_job, CronTrigger(day_of_week="mon-fri", hour=8, minute=55, timezone=MT))
-scheduler.add_job(fetch_and_score, CronTrigger(day_of_week="mon-fri", hour=9, minute=0, timezone=MT))
-scheduler.add_job(fetch_and_score, CronTrigger(day_of_week="mon-fri", hour=12, minute=0, timezone=MT))
+# Jobs expire 24h after posting, so the metric that matters is how fast a new posting
+# reaches the user — not how many we pull. More frequent, smaller runs beat fewer, larger
+# ones: same daily job count and the same Apify spend, but a much shorter worst-case wait.
+#
+# Runs are clustered across US business hours rather than spread evenly around the clock,
+# since almost nothing is posted overnight. Times are Mountain:
+#   6am MT  = 8am  ET   — overnight + early East Coast
+#   10am MT = 12pm ET
+#   2pm MT  = 4pm  ET / 1pm PT
+#   6pm MT  = 8pm  ET / 5pm PT — West Coast end of day
+# Worst case during the posting window is ~4h, down from ~21h on the old 9am/12pm pair.
+scheduler.add_job(cleanup_job, CronTrigger(day_of_week="mon-fri", hour=5, minute=55, timezone=MT))
+for _hour in (6, 10, 14, 18):
+    scheduler.add_job(fetch_and_score, CronTrigger(day_of_week="mon-fri", hour=_hour, minute=0, timezone=MT))
 
-# Weekends — cleanup + single fetch (conserve Apify credits)
-scheduler.add_job(cleanup_job, CronTrigger(day_of_week="sat,sun", hour=8, minute=55, timezone=MT))
-scheduler.add_job(fetch_and_score, CronTrigger(day_of_week="sat,sun", hour=9, minute=0, timezone=MT))
+# No weekend fetch — barely anything is posted, so those runs cost Apify credits for
+# almost no new jobs. Cleanup still runs, or Friday's matches would sit around until
+# Monday well past the 24h window they're meant to live in.
+scheduler.add_job(cleanup_job, CronTrigger(day_of_week="sat,sun", hour=5, minute=55, timezone=MT))
