@@ -111,6 +111,11 @@ async def fetch_indeed_jobs(
         "location": location or "",
         "maxRows": max_rows or settings.EVER_APPLY_MAX_JOBS,
         "fromDays": "1",
+        # Newest first, not most relevant. Jobs expire after 24h, so surfacing a posting
+        # quickly matters more than ranking it — relevance is the scorer's job, not
+        # Indeed's. Without this the actor returns its top matches by relevance and a
+        # job posted minutes ago can miss the cut entirely.
+        "sort": "date",
         "enableUniqueJobs": True,
     }
 
