@@ -73,7 +73,7 @@ async def cleanup_jobs(db: AsyncSession = Depends(get_db)):
 async def trigger_fetch(db: AsyncSession = Depends(get_db)):
     from apps.ever_apply.services.scraper import fetch_indeed_jobs
     from apps.ever_apply.services.scoring import score_match
-    from apps.ever_apply.services.preferences import build_search_plans, work_type, work_type_allowed
+    from apps.ever_apply.services.preferences import allows, build_search_plans, plan_max_rows
 
     # Fetch all users who have a parsed resume
     users_result = await db.execute(
@@ -95,25 +95,25 @@ async def trigger_fetch(db: AsyncSession = Depends(get_db)):
         keywords = list(dict.fromkeys(user.parsed_data.get("titles", [])))[:5] or ["software engineer", "developer"]
 
         prefs = user.preferences or {}
-        pref = work_type(prefs)
 
-        # "all" needs two searches (remote anywhere + local within radius), so split the
-        # budget between them rather than doubling Apify spend
+        # One search per location plus remote anywhere — split the budget between them
+        # by weight rather than multiplying Apify spend
         plans = build_search_plans(prefs)
-        max_rows = max(1, settings.EVER_APPLY_MAX_JOBS // len(plans))
 
+        # Each job keeps the arrangements allowed by the search that found it
         jobs = []
         for plan in plans:
-            jobs += await fetch_indeed_jobs(
+            fetched = await fetch_indeed_jobs(
                 keywords,
                 location=plan["location"],
                 remote=plan["remote"],
                 radius=plan["radius"],
-                max_rows=max_rows,
+                max_rows=plan_max_rows(plan, plans, settings.EVER_APPLY_MAX_JOBS),
             )
+            jobs += [(job_data, plan["allowed"]) for job_data in fetched]
         total_jobs += len(jobs)
 
-        for job_data in jobs:
+        for job_data, allowed in jobs:
             if not job_data.get("source_url"):
                 continue
 
@@ -134,8 +134,8 @@ async def trigger_fetch(db: AsyncSession = Depends(get_db)):
             if not summary or not description:
                 continue
 
-            # Remote type filter — "all" lets everything through
-            if not work_type_allowed(job.remote_type, pref):
+            # Remote type filter — only the arrangements this job's search keeps
+            if not allows(job.remote_type, allowed):
                 continue
 
             if prefs.get("exclude_clearance") and requires_clearance(description):
@@ -180,7 +180,7 @@ async def trigger_fetch(db: AsyncSession = Depends(get_db)):
 @router.post("/score-jobs", dependencies=[Depends(verify_admin_key)])
 async def trigger_score(db: AsyncSession = Depends(get_db)):
     from apps.ever_apply.services.scoring import score_match
-    from apps.ever_apply.services.preferences import location_allowed, work_type, work_type_allowed
+    from apps.ever_apply.services.preferences import existing_job_allowed
 
     users_result = await db.execute(
         select(User).where(User.parsed_data.isnot(None))
@@ -209,16 +209,11 @@ async def trigger_score(db: AsyncSession = Depends(get_db)):
         unscored_jobs = [j for j in jobs if j.id not in matched_job_ids]
 
         prefs = user.preferences or {}
-        pref = work_type(prefs)
 
         for job in unscored_jobs:
-            # Skip jobs that don't match user's remote preference
-            if not work_type_allowed(job.remote_type, pref):
-                continue
-
-            # For onsite/hybrid/all, filter by preferred_location (city/state string
-            # match). Under "all", remote jobs are exempt — they aren't location-bound.
-            if not location_allowed(job.remote_type, job.location, prefs):
+            # Skip jobs no search would keep: remote anywhere takes remote jobs, and each
+            # location takes its own arrangements in its own city (city/state string match)
+            if not existing_job_allowed(job.remote_type, job.location, prefs):
                 continue
 
             summary = user.parsed_data.get("summary", "")

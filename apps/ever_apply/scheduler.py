@@ -83,7 +83,7 @@ async def fetch_and_score():
     from apps.ever_apply.models import Job, JobMatch, User
     from apps.ever_apply.services.scraper import fetch_indeed_jobs
     from apps.ever_apply.services.scoring import score_match
-    from apps.ever_apply.services.preferences import build_search_plans, work_type, work_type_allowed
+    from apps.ever_apply.services.preferences import allows, build_search_plans, plan_max_rows
 
     logger.info("fetch_and_score: starting")
     try:
@@ -110,26 +110,27 @@ async def fetch_and_score():
                 keywords = list(dict.fromkeys(user.parsed_data.get("titles", [])))[:5] or ["software engineer", "developer"]
 
                 prefs = user.preferences or {}
-                pref = work_type(prefs)
 
-                # "all" needs two searches (remote anywhere + local within radius), so
-                # split the budget between them rather than doubling Apify spend
+                # One search per location plus remote anywhere — split the budget between
+                # them by weight rather than multiplying Apify spend
                 plans = build_search_plans(prefs)
-                max_rows = max(1, settings.EVER_APPLY_MAX_JOBS // len(plans))
 
+                # Each job keeps the arrangements allowed by the search that found it
                 jobs = []
                 for plan in plans:
+                    max_rows = plan_max_rows(plan, plans, settings.EVER_APPLY_MAX_JOBS)
                     logger.info(f"fetch_and_score: fetching for user {user.id} — keywords={keywords}, plan={plan}, max_rows={max_rows}")
-                    jobs += await fetch_indeed_jobs(
+                    fetched = await fetch_indeed_jobs(
                         keywords,
                         location=plan["location"],
                         remote=plan["remote"],
                         radius=plan["radius"],
                         max_rows=max_rows,
                     )
+                    jobs += [(job_data, plan["allowed"]) for job_data in fetched]
                 total_jobs += len(jobs)
 
-                for job_data in jobs:
+                for job_data, allowed in jobs:
                     if not job_data.get("source_url"):
                         continue
 
@@ -149,8 +150,8 @@ async def fetch_and_score():
                     if not summary or not description:
                         continue
 
-                    # Remote type filter — "all" lets everything through
-                    if not work_type_allowed(job.remote_type, pref):
+                    # Remote type filter — only the arrangements this job's search keeps
+                    if not allows(job.remote_type, allowed):
                         continue
 
                     # Clearance filter

@@ -27,6 +27,20 @@ class WorkType(str, enum.Enum):
     ALL = "all"  # remote anywhere, PLUS hybrid/onsite within radius of the location
 
 
+MAX_LOCATIONS = 3
+
+
+class LocationPreference(BaseModel):
+    """One place to search, and which arrangements to keep from it.
+
+    `work_types` are JOB arrangements (models.RemoteType), so "all" isn't valid here —
+    a location that wants everything lists all three.
+    """
+    name: str = Field(min_length=1)
+    radius_miles: RadiusMiles = RadiusMiles.FIFTY
+    work_types: list[RemoteType] = Field(min_length=1)
+
+
 class ParsedData(BaseModel):
     name: Optional[str] = None
     skills: list[str]
@@ -45,6 +59,8 @@ class UserPreferenceRead(BaseModel):
     radius_miles: Optional[RadiusMiles] = None
     exclude_clearance: bool = False
     min_match_score: Optional[int] = None
+    locations: Optional[list[LocationPreference]] = None
+    remote_anywhere: Optional[bool] = None
 
     # DEPRECATED mirror of work_type. A browser still running the pre-rename frontend
     # reads `remote_type`; without this it would see nothing, fall back to its "remote"
@@ -84,6 +100,8 @@ class UserPreferencesUpdate(BaseModel):
     radius_miles: Optional[RadiusMiles] = None
     exclude_clearance: Optional[bool] = None
     min_match_score: Optional[int] = None
+    locations: Optional[list[LocationPreference]] = Field(default=None, max_length=MAX_LOCATIONS)
+    remote_anywhere: Optional[bool] = None
 
 
 class UserRead(BaseModel):

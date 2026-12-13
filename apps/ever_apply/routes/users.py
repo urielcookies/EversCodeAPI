@@ -81,12 +81,20 @@ async def update_preferences(
     # "all" searches remote anywhere PLUS local within radius, so it needs somewhere to
     # search from. Checked against the merged result, not the body — the dashboard saves
     # single keys like {"min_match_score": 70} that say nothing about work_type.
-    if merged.get("work_type") == WorkType.ALL.value and not (
+    # Only applies to the legacy shape; `locations` supersedes it once saved.
+    if merged.get("locations") is None and merged.get("work_type") == WorkType.ALL.value and not (
         merged.get("preferred_location") or ""
     ).strip():
         raise HTTPException(
             status_code=422,
             detail="preferred_location is required when work_type is 'all'",
+        )
+
+    # The current shape needs at least one thing to search: a location, or remote anywhere.
+    if merged.get("locations") is not None and not merged["locations"] and not merged.get("remote_anywhere"):
+        raise HTTPException(
+            status_code=422,
+            detail="Add at least one location or turn on remote anywhere",
         )
 
     user.preferences = merged

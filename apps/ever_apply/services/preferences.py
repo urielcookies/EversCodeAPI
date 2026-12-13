@@ -1,7 +1,12 @@
-"""Reading `preferences["work_type"]` — shared by the scheduler and both admin routes.
+"""Reading the user's search preferences — shared by the scheduler and both admin routes.
 
-Lives here because the same two decisions are made in three places, and getting "all"
+Lives here because the same decisions are made in three places, and getting them
 wrong in any of them silently returns zero matches.
+
+Preferences come in two shapes. The current one is a list of `locations`, each with its
+own work types, plus a `remote_anywhere` flag. The legacy one is a single `work_type` +
+`preferred_location` + `radius_miles`. Everything here reads through `locations()` and
+`remote_anywhere()`, which convert the legacy shape, so callers never branch on it.
 """
 from apps.ever_apply.schemas import WorkType
 
@@ -10,6 +15,11 @@ HYBRID = WorkType.HYBRID.value
 ONSITE = WorkType.ONSITE.value
 ALL = WorkType.ALL.value
 
+# A location search gets this many shares of the row budget for every one the
+# nationwide remote search gets — local results are what the user can't find elsewhere
+LOCAL_WEIGHT = 3
+REMOTE_ANYWHERE_WEIGHT = 1
+
 
 def _value(v):
     """JSONB gives plain strings, the ORM gives enums — normalize both."""
@@ -17,7 +27,7 @@ def _value(v):
 
 
 def work_type(prefs: dict) -> str:
-    """The user's selected arrangement.
+    """The user's legacy selected arrangement.
 
     Falls back to the pre-rename `remote_type` key so a row the data migration hasn't
     touched yet still resolves correctly.
@@ -26,60 +36,129 @@ def work_type(prefs: dict) -> str:
     return _value(prefs.get("work_type") or prefs.get("remote_type"))
 
 
+def locations(prefs: dict) -> list[dict]:
+    """The user's search locations as [{"name", "radius_miles", "work_types"}].
+
+    Legacy prefs become a single location: hybrid/onsite keep just that type, and "all"
+    keeps every type, since its local search used to let everything through.
+    """
+    prefs = prefs or {}
+    if prefs.get("locations") is not None:
+        return [
+            {
+                "name": (loc.get("name") or "").strip(),
+                "radius_miles": loc.get("radius_miles"),
+                "work_types": [_value(t) for t in loc.get("work_types") or []],
+            }
+            for loc in prefs["locations"]
+            if (loc.get("name") or "").strip() and loc.get("work_types")
+        ]
+
+    pref = work_type(prefs)
+    name = (prefs.get("preferred_location") or "").strip()
+    if not name or pref not in (HYBRID, ONSITE, ALL):
+        return []
+    work_types = [REMOTE, HYBRID, ONSITE] if pref == ALL else [pref]
+    return [{"name": name, "radius_miles": prefs.get("radius_miles"), "work_types": work_types}]
+
+
+def remote_anywhere(prefs: dict) -> bool:
+    """Whether to also search remote jobs nationwide, unbound by any location."""
+    prefs = prefs or {}
+    if prefs.get("remote_anywhere") is not None:
+        return bool(prefs["remote_anywhere"])
+    # Saved in the current shape without the flag — nothing asked for it
+    if prefs.get("locations") is not None:
+        return False
+    return work_type(prefs) in (REMOTE, ALL)
+
+
+def _actor_remote_filter(work_types: list[str]) -> str | None:
+    """The actor's `remote` filter for a location search.
+
+    It accepts only "remote" or "hybrid" — there's no on-site value — so any mix that
+    can't be expressed as one of those runs unfiltered and `allows()` drops the rest.
+    """
+    types = set(work_types)
+    if types == {REMOTE}:
+        return REMOTE
+    if types == {HYBRID}:
+        return HYBRID
+    return None
+
+
 def build_search_plans(prefs: dict) -> list:
     """The Indeed searches needed to satisfy this preference.
 
-    "all" is the only one that needs two: remote is location-independent and local work
-    is location-bound, so they can't be a single query. Everything else stays one search,
-    exactly as before.
-
-    Each plan matches the actor's own input names.
+    One search per location, plus one nationwide remote search when `remote_anywhere`
+    is on. Each plan carries the actor's input names, the job arrangements it keeps
+    (`allowed`, None = keep everything) and its share of the row budget (`weight`).
     """
-    prefs = prefs or {}
-    pref = work_type(prefs)
-    location = (prefs.get("preferred_location") or "").strip()
-    radius = prefs.get("radius_miles")
-    # The actor takes radius as a string enum ("5", "25", ...), not an int
-    radius = str(int(radius)) if radius is not None else None
+    plans = []
+    for loc in locations(prefs):
+        radius = loc["radius_miles"]
+        plans.append({
+            "remote": _actor_remote_filter(loc["work_types"]),
+            "location": loc["name"],
+            # The actor takes radius as a string enum ("5", "25", ...), not an int
+            "radius": str(int(_value(radius))) if radius is not None else None,
+            "allowed": loc["work_types"],
+            "weight": LOCAL_WEIGHT,
+        })
 
-    remote_plan = {"remote": REMOTE, "location": "", "radius": None}
-    local_plan = {"remote": None, "location": location, "radius": radius}
+    if remote_anywhere(prefs):
+        plans.append({
+            "remote": REMOTE,
+            "location": "",
+            "radius": None,
+            "allowed": [REMOTE],
+            "weight": REMOTE_ANYWHERE_WEIGHT,
+        })
 
-    if pref == ALL:
-        return [remote_plan, local_plan]
-    if pref == REMOTE:
-        return [remote_plan]
-    if pref in (HYBRID, ONSITE):
-        return [local_plan]
+    if plans:
+        return plans
     # No preference recorded — one unconstrained search, as before
-    return [{"remote": None, "location": "", "radius": None}]
+    return [{"remote": None, "location": "", "radius": None, "allowed": None, "weight": 1}]
 
 
-def work_type_allowed(job_remote_type, pref) -> bool:
-    """Ingest gate, comparing a JOB's remote_type against the user's work_type. Note
-    "all" allows everything — comparing a job's type against the literal "all" would
-    reject every job."""
-    pref = _value(pref)
-    if not pref or pref == ALL:
+def plan_max_rows(plan: dict, plans: list, total: int) -> int:
+    """This plan's share of the per-user row budget — split by weight rather than
+    multiplying Apify spend by the number of searches."""
+    total_weight = sum(p["weight"] for p in plans)
+    return max(1, total * plan["weight"] // total_weight)
+
+
+def allows(job_remote_type, allowed) -> bool:
+    """Ingest gate, comparing a JOB's remote_type against the arrangements kept by the
+    search that found it. None keeps everything."""
+    if not allowed:
         return True
     # A job whose type couldn't be determined still passes, as before
     if not job_remote_type:
         return True
-    return _value(job_remote_type) == pref
+    return _value(job_remote_type) in allowed
 
 
-def location_allowed(job_remote_type, job_location: str, prefs: dict) -> bool:
-    """City gate for the score-existing path only, where jobs were never constrained by
-    an Apify location query. Not used on the fetch path — its local search is already
-    radius-bound, and a substring match would drop "Round Rock" for "Austin, TX"."""
-    prefs = prefs or {}
-    pref = work_type(prefs)
-    preferred = (prefs.get("preferred_location") or "").strip()
+def existing_job_allowed(job_remote_type, job_location: str, prefs: dict) -> bool:
+    """Gate for the score-existing path only, where jobs were never constrained by an
+    Apify location query. Not used on the fetch path — its local searches are already
+    radius-bound, and a substring match would drop "Round Rock" for "Austin, TX".
 
-    if pref not in (HYBRID, ONSITE, ALL) or not preferred or not job_location:
+    A job passes if remote-anywhere takes it, or any location both keeps its
+    arrangement and matches its city.
+    """
+    locs = locations(prefs)
+    anywhere = remote_anywhere(prefs)
+    # No preference recorded — nothing to filter on
+    if not locs and not anywhere:
         return True
-    # Under "all", a remote job isn't tied to the location — don't filter it out
-    if pref == ALL and _value(job_remote_type) == REMOTE:
+    if anywhere and allows(job_remote_type, [REMOTE]):
         return True
 
-    return preferred.split(",")[0].strip().lower() in job_location.lower()
+    for loc in locs:
+        if not allows(job_remote_type, loc["work_types"]):
+            continue
+        city = loc["name"].split(",")[0].strip().lower()
+        if not job_location or city in job_location.lower():
+            return True
+    return False
