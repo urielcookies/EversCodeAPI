@@ -96,3 +96,12 @@ class JobMatch(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
     user = relationship("User", back_populates="matches")
     job = relationship("Job", back_populates="matches")
+
+class UsageSnapshot(Base):
+    """Provider spend as of each daily usage report. Apify only reports per UTC day and
+    DeepSeek only a balance, so the day's real spend is the change since the last one."""
+    __tablename__ = "everapply_usage_snapshots"
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    apify_cycle_usage_usd = Column(Float, nullable=True)
+    deepseek_balance_usd = Column(Float, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)

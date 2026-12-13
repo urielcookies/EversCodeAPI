@@ -76,12 +76,24 @@ async def cleanup_job():
         logger.exception("cleanup_job failed")
 
 
+async def usage_report_job():
+    """Email the spend/balance report — a no-op until EVER_APPLY_REPORT_EMAIL is set."""
+    from core.database import AsyncSessionLocal
+    from apps.ever_apply.services.usage_report import send_usage_report
+
+    try:
+        async with AsyncSessionLocal() as db:
+            await send_usage_report(db)
+    except Exception:
+        logger.exception("usage_report_job failed")
+
+
 async def fetch_and_score():
     """Fetch new jobs from Indeed and score them — one Apify call per eligible user."""
     from core.database import AsyncSessionLocal
     from sqlalchemy import select, and_
     from apps.ever_apply.models import Job, JobMatch, User
-    from apps.ever_apply.services.scraper import fetch_indeed_jobs
+    from apps.ever_apply.services.scraper import fetch_all_jobs
     from apps.ever_apply.services.scoring import score_match
     from apps.ever_apply.services.preferences import allows, build_search_plans, plan_max_rows, search_terms
     from apps.ever_apply.services.resume import ensure_related_titles
@@ -127,15 +139,11 @@ async def fetch_and_score():
                 jobs = []
                 for plan in plans:
                     max_rows = plan_max_rows(plan, plans, settings.EVER_APPLY_MAX_JOBS, len(terms))
+                    linkedin_rows = plan_max_rows(plan, plans, settings.EVER_APPLY_LINKEDIN_MAX_JOBS, len(terms))
                     for term in terms:
-                        logger.info(f"fetch_and_score: fetching for user {user.id} — term={term!r}, plan={plan}, max_rows={max_rows}")
-                        fetched = await fetch_indeed_jobs(
-                            [term],
-                            location=plan["location"],
-                            remote=plan["remote"],
-                            radius=plan["radius"],
-                            max_rows=max_rows,
-                        )
+                        logger.info(f"fetch_and_score: fetching for user {user.id} — term={term!r}, plan={plan}, max_rows={max_rows}, linkedin_rows={linkedin_rows}")
+                        # Indeed + LinkedIn for this search
+                        fetched = await fetch_all_jobs(term, plan, max_rows, linkedin_rows)
                         jobs += [(job_data, plan["allowed"]) for job_data in fetched]
                 total_jobs += len(jobs)
 
@@ -234,3 +242,7 @@ for _hour in (6, 10, 14, 18):
 # almost no new jobs. Cleanup still runs, or Friday's matches would sit around until
 # Monday well past the 24h window they're meant to live in.
 scheduler.add_job(cleanup_job, CronTrigger(day_of_week="sat,sun", hour=5, minute=55, timezone=MT))
+
+# Usage report on EVER_APPLY_REPORT_DAYS (Fridays by default) — after the last weekday
+# fetch (6pm) has finished
+scheduler.add_job(usage_report_job, CronTrigger(day_of_week=settings.EVER_APPLY_REPORT_DAYS, hour=21, minute=0, timezone=MT))

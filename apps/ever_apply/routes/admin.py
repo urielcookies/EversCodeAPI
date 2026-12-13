@@ -71,7 +71,7 @@ async def cleanup_jobs(db: AsyncSession = Depends(get_db)):
 # Manually trigger a scrape + score run for all eligible users (per-user Apify call)
 @router.post("/fetch-jobs", dependencies=[Depends(verify_admin_key)])
 async def trigger_fetch(db: AsyncSession = Depends(get_db)):
-    from apps.ever_apply.services.scraper import fetch_indeed_jobs
+    from apps.ever_apply.services.scraper import fetch_all_jobs
     from apps.ever_apply.services.scoring import score_match
     from apps.ever_apply.services.preferences import allows, build_search_plans, plan_max_rows, search_terms
     from apps.ever_apply.services.resume import ensure_related_titles
@@ -112,14 +112,10 @@ async def trigger_fetch(db: AsyncSession = Depends(get_db)):
         jobs = []
         for plan in plans:
             max_rows = plan_max_rows(plan, plans, settings.EVER_APPLY_MAX_JOBS, len(terms))
+            linkedin_rows = plan_max_rows(plan, plans, settings.EVER_APPLY_LINKEDIN_MAX_JOBS, len(terms))
             for term in terms:
-                fetched = await fetch_indeed_jobs(
-                    [term],
-                    location=plan["location"],
-                    remote=plan["remote"],
-                    radius=plan["radius"],
-                    max_rows=max_rows,
-                )
+                # Indeed + LinkedIn for this search
+                fetched = await fetch_all_jobs(term, plan, max_rows, linkedin_rows)
                 jobs += [(job_data, plan["allowed"]) for job_data in fetched]
         total_jobs += len(jobs)
 
@@ -194,6 +190,18 @@ async def trigger_fetch(db: AsyncSession = Depends(get_db)):
             pass
 
     return {"jobs_fetched": total_jobs, "matches_created": matched, "emails_sent": emails_sent}
+
+
+# POST /admin/usage-report
+# Send the daily usage report now, instead of waiting for 9pm MT
+@router.post("/usage-report", dependencies=[Depends(verify_admin_key)])
+async def trigger_usage_report(db: AsyncSession = Depends(get_db)):
+    from apps.ever_apply.services.usage_report import send_usage_report
+
+    sent = await send_usage_report(db)
+    if not sent:
+        raise HTTPException(status_code=400, detail="Set EVER_APPLY_REPORT_EMAIL and RESEND_API_KEY to send the report")
+    return {"sent_to": settings.EVER_APPLY_REPORT_EMAIL}
 
 
 # POST /admin/score-jobs

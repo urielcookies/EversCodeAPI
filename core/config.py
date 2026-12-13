@@ -28,9 +28,14 @@ class Settings(BaseSettings):
     CLERK_WEBHOOK_SECRET: str = ""   # Clerk Dashboard → Webhooks → signing secret
     EVER_APPLY_MAX_JOBS: int = 50             # Max jobs per Apify run — multiply by runs/day for the real bill
     EVER_APPLY_SCHEDULER_ENABLED: bool = True  # Set to false to disable cron jobs
+    EVER_APPLY_LINKEDIN_ENABLED: bool = True   # Also search LinkedIn (curious_coder actor) alongside Indeed
+    EVER_APPLY_LINKEDIN_MAX_JOBS: int = 50    # LinkedIn's own per-user per-run budget, split like Indeed's
+    EVER_APPLY_LINKEDIN_PPR: float = 2.0      # LinkedIn actor price per 1,000 results
     RESEND_API_KEY: str = ""                  # Resend → API Keys; empty disables email alerts
     EVER_APPLY_EMAIL_FROM: str = "EverApply <alerts@everscode.com>"  # Must be on a Resend-verified domain
     EVER_APPLY_APP_URL: str = "https://everapply.everscode.com"      # Frontend base URL for links in emails
+    EVER_APPLY_REPORT_EMAIL: str = ""         # Where the usage report goes; empty disables it
+    EVER_APPLY_REPORT_DAYS: str = "fri"       # Cron days for the report at 9pm MT, e.g. "fri", "mon,fri", "*" for daily
     EVER_APPLY_PRICE: int = 40                # Monthly subscription price in USD
     EVER_APPLY_APIFY_PPR: float = 5.0         # Apify price per 1,000 results (PPR)
     EVER_APPLY_DEEPSEEK_COST: float = 1.47    # Estimated DeepSeek cost per active user/month

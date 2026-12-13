@@ -1,8 +1,11 @@
 import re
+import logging
 import httpx
 from datetime import datetime, timedelta
 from apify_client import ApifyClient
 from core.config import settings
+
+logger = logging.getLogger("ever_apply.scraper")
 
 
 def _parse_age(age_str: str) -> datetime:
@@ -168,11 +171,132 @@ async def fetch_lever_jobs(company_slug: str) -> list[dict]:
     return [_normalize_job(job, "lever") for job in jobs]
 
 
-async def fetch_all_jobs(keywords: list[str], location: str = "") -> list[dict]:
-    """Run all scrapers and return combined deduplicated job list."""
-    all_jobs = []
+def _parse_linkedin_salary(salary: str) -> tuple[float | None, float | None]:
+    """LinkedIn gives salary as text ("$120,000.00/yr - $150,000.00/yr"). Only yearly
+    ranges are kept — hourly figures would read as absurdly low annual salaries."""
+    if not salary or "/yr" not in salary:
+        return None, None
+    amounts = [float(a.replace(",", "")) for a in re.findall(r"\$([\d,]+(?:\.\d+)?)", salary)]
+    if not amounts:
+        return None, None
+    return min(amounts), max(amounts)
 
-    # Apify scraper (Indeed)
-    all_jobs += await fetch_indeed_jobs(keywords, location)
+
+def _normalize_linkedin_job(raw: dict) -> dict:
+    """Map a curious_coder item into the shape _normalize_job reads, so LinkedIn jobs
+    get the same remote/hybrid detection and expiry as Indeed.
+
+    `postedAt` is a bare date, which would read as midnight and expire the job early —
+    the relative age ("8 hours ago") is passed instead, via the same `age` field Indeed uses.
+    """
+    salary_min, salary_max = _parse_linkedin_salary(raw.get("salary") or "")
+    job = _normalize_job(
+        {
+            "title": raw.get("title", ""),
+            "company": raw.get("companyName", ""),
+            "description": raw.get("descriptionText", ""),
+            "location": raw.get("location", ""),
+            "url": raw.get("link", ""),
+            "salary_min": salary_min,
+            "salary_max": salary_max,
+            "age": raw.get("postedAtRelative", ""),
+        },
+        "linkedin",
+    )
+    job["raw_json"] = raw
+    return job
+
+
+async def fetch_linkedin_jobs(
+    keyword: str,
+    location: str = "",
+    remote: str | None = None,
+    radius: str | None = None,
+    max_rows: int | None = None,
+) -> list[dict]:
+    """Scrape LinkedIn jobs via Apify actor curious_coder/linkedin-jobs-scraper.
+
+    LinkedIn's public search ignores its own remote filter, so a remote search adds
+    "remote" to the keywords and searches the whole US, then keeps only jobs whose text
+    says remote or that are listed country-wide. Takes the same plan values as
+    fetch_indeed_jobs so both sources run from one search plan.
+    """
+    run_input = {
+        "keywords": f"{keyword} remote" if remote == "remote" else keyword,
+        "location": "United States" if remote == "remote" else (location or "United States"),
+        "datePosted": "past24Hours",
+        "limitPerSource": max_rows or settings.EVER_APPLY_LINKEDIN_MAX_JOBS,
+        # AI search broadens the query on its own (it returned control-systems and
+        # aerospace roles for "software engineer") — keep the literal search
+        "autoConvertToAiSearch": False,
+        "scrapeCompany": False,
+    }
+    if radius and remote != "remote":
+        run_input["distance"] = int(radius)
+
+    run = apify.actor("curious_coder/linkedin-jobs-scraper").call(run_input=run_input)
+    items = apify.dataset(run["defaultDatasetId"]).iterate_items()
+    jobs = [_normalize_linkedin_job(item) for item in items if item.get("link")]
+
+    if remote == "remote":
+        kept = []
+        for job in jobs:
+            if job["remote_type"] == "remote":
+                kept.append(job)
+            elif job["location"].strip().lower() == "united states":
+                # Country-wide listings are remote in practice — mark them so the gate keeps them
+                kept.append({**job, "remote_type": "remote"})
+        jobs = kept
+    elif remote == "hybrid":
+        jobs = [job for job in jobs if job["remote_type"] == "hybrid"]
+
+    # Deduplicate by source_url OR (title, company), as fetch_indeed_jobs does
+    seen_urls = set()
+    seen_title_company = set()
+    unique_jobs = []
+    for job in jobs:
+        url = job["source_url"]
+        title_company = (job["title"].lower().strip(), job["company"].lower().strip())
+        if (url and url in seen_urls) or title_company in seen_title_company:
+            continue
+        if url:
+            seen_urls.add(url)
+        seen_title_company.add(title_company)
+        unique_jobs.append(job)
+
+    return unique_jobs
+
+
+async def fetch_all_jobs(
+    term: str,
+    plan: dict,
+    indeed_rows: int,
+    linkedin_rows: int,
+) -> list[dict]:
+    """Run one search (a term within a search plan) on every enabled source and return
+    the combined jobs. A job on both sources is scored once — the matching loop skips
+    a repeat title + company.
+
+    LinkedIn is best-effort: if it fails, Indeed's results still come back.
+    """
+    all_jobs = await fetch_indeed_jobs(
+        [term],
+        location=plan["location"],
+        remote=plan["remote"],
+        radius=plan["radius"],
+        max_rows=indeed_rows,
+    )
+
+    if settings.EVER_APPLY_LINKEDIN_ENABLED:
+        try:
+            all_jobs += await fetch_linkedin_jobs(
+                term,
+                location=plan["location"],
+                remote=plan["remote"],
+                radius=plan["radius"],
+                max_rows=linkedin_rows,
+            )
+        except Exception:
+            logger.exception(f"fetch_all_jobs: LinkedIn failed for term={term!r}, plan={plan}")
 
     return all_jobs
