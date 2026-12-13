@@ -73,7 +73,8 @@ async def cleanup_jobs(db: AsyncSession = Depends(get_db)):
 async def trigger_fetch(db: AsyncSession = Depends(get_db)):
     from apps.ever_apply.services.scraper import fetch_indeed_jobs
     from apps.ever_apply.services.scoring import score_match
-    from apps.ever_apply.services.preferences import allows, build_search_plans, plan_max_rows
+    from apps.ever_apply.services.preferences import allows, build_search_plans, plan_max_rows, search_terms
+    from apps.ever_apply.services.resume import ensure_related_titles
 
     # Fetch all users who have a parsed resume
     users_result = await db.execute(
@@ -91,10 +92,17 @@ async def trigger_fetch(db: AsyncSession = Depends(get_db)):
         if not _is_eligible(user):
             continue
 
-        # User-specific keywords from their parsed titles
-        keywords = list(dict.fromkeys(user.parsed_data.get("titles", [])))[:5] or ["software engineer", "developer"]
-
         prefs = user.preferences or {}
+
+        # Resumes parsed before related titles existed get them once, here — a failure
+        # just means this run searches the resume titles alone
+        try:
+            user.parsed_data = await ensure_related_titles(user.parsed_data)
+        except Exception:
+            pass
+
+        # User-specific search terms from their parsed titles, one query each
+        terms = search_terms(user.parsed_data, prefs)
 
         # One search per location plus remote anywhere — split the budget between them
         # by weight rather than multiplying Apify spend
@@ -103,14 +111,16 @@ async def trigger_fetch(db: AsyncSession = Depends(get_db)):
         # Each job keeps the arrangements allowed by the search that found it
         jobs = []
         for plan in plans:
-            fetched = await fetch_indeed_jobs(
-                keywords,
-                location=plan["location"],
-                remote=plan["remote"],
-                radius=plan["radius"],
-                max_rows=plan_max_rows(plan, plans, settings.EVER_APPLY_MAX_JOBS),
-            )
-            jobs += [(job_data, plan["allowed"]) for job_data in fetched]
+            max_rows = plan_max_rows(plan, plans, settings.EVER_APPLY_MAX_JOBS, len(terms))
+            for term in terms:
+                fetched = await fetch_indeed_jobs(
+                    [term],
+                    location=plan["location"],
+                    remote=plan["remote"],
+                    radius=plan["radius"],
+                    max_rows=max_rows,
+                )
+                jobs += [(job_data, plan["allowed"]) for job_data in fetched]
         total_jobs += len(jobs)
 
         for job_data, allowed in jobs:

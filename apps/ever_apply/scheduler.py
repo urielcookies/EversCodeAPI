@@ -83,7 +83,8 @@ async def fetch_and_score():
     from apps.ever_apply.models import Job, JobMatch, User
     from apps.ever_apply.services.scraper import fetch_indeed_jobs
     from apps.ever_apply.services.scoring import score_match
-    from apps.ever_apply.services.preferences import allows, build_search_plans, plan_max_rows
+    from apps.ever_apply.services.preferences import allows, build_search_plans, plan_max_rows, search_terms
+    from apps.ever_apply.services.resume import ensure_related_titles
 
     logger.info("fetch_and_score: starting")
     try:
@@ -106,10 +107,17 @@ async def fetch_and_score():
                     logger.info(f"fetch_and_score: skipping user {user.id} — trial expired")
                     continue
 
-                # User-specific keywords from their parsed titles
-                keywords = list(dict.fromkeys(user.parsed_data.get("titles", [])))[:5] or ["software engineer", "developer"]
-
                 prefs = user.preferences or {}
+
+                # Resumes parsed before related titles existed get them once, here —
+                # a failure just means this run searches the resume titles alone
+                try:
+                    user.parsed_data = await ensure_related_titles(user.parsed_data)
+                except Exception:
+                    logger.exception(f"fetch_and_score: related titles failed for user {user.id}")
+
+                # User-specific search terms from their parsed titles, one query each
+                terms = search_terms(user.parsed_data, prefs)
 
                 # One search per location plus remote anywhere — split the budget between
                 # them by weight rather than multiplying Apify spend
@@ -118,16 +126,17 @@ async def fetch_and_score():
                 # Each job keeps the arrangements allowed by the search that found it
                 jobs = []
                 for plan in plans:
-                    max_rows = plan_max_rows(plan, plans, settings.EVER_APPLY_MAX_JOBS)
-                    logger.info(f"fetch_and_score: fetching for user {user.id} — keywords={keywords}, plan={plan}, max_rows={max_rows}")
-                    fetched = await fetch_indeed_jobs(
-                        keywords,
-                        location=plan["location"],
-                        remote=plan["remote"],
-                        radius=plan["radius"],
-                        max_rows=max_rows,
-                    )
-                    jobs += [(job_data, plan["allowed"]) for job_data in fetched]
+                    max_rows = plan_max_rows(plan, plans, settings.EVER_APPLY_MAX_JOBS, len(terms))
+                    for term in terms:
+                        logger.info(f"fetch_and_score: fetching for user {user.id} — term={term!r}, plan={plan}, max_rows={max_rows}")
+                        fetched = await fetch_indeed_jobs(
+                            [term],
+                            location=plan["location"],
+                            remote=plan["remote"],
+                            radius=plan["radius"],
+                            max_rows=max_rows,
+                        )
+                        jobs += [(job_data, plan["allowed"]) for job_data in fetched]
                 total_jobs += len(jobs)
 
                 for job_data, allowed in jobs:

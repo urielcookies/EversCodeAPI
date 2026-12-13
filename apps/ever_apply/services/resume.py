@@ -65,6 +65,7 @@ async def parse_resume(text: str) -> dict:
 - seniority: must be exactly one of: junior, mid, senior (map entry/associate to junior, map lead/staff/principal to senior)
 - years_exp: integer
 - summary: one sentence string
+- related_titles: """ + RELATED_TITLES_INSTRUCTION + """
 Return only valid JSON, no extra text.""",
             },
             {"role": "user", "content": text},
@@ -75,3 +76,35 @@ Return only valid JSON, no extra text.""",
     if not parsed.name.strip() or not parsed.skills:
         raise HTTPException(status_code=400, detail="Could not parse resume. Please upload your actual resume.")
     return parsed.model_dump()
+
+
+# Shared by the parse prompt and the backfill below so both pick titles the same way
+RELATED_TITLES_INSTRUCTION = (
+    "list of 2-3 common, broad job titles this person is also qualified for, as job "
+    "postings word them (e.g. \"Software Engineer\"), not already in titles. Keep "
+    "them short — they're used as job search queries"
+)
+
+
+# 4. Pick related titles for a resume parsed before they existed. Returns the user's
+# parsed_data with them filled in; the caller saves it so this runs once per user.
+async def ensure_related_titles(parsed_data: dict) -> dict:
+    if parsed_data.get("related_titles"):
+        return parsed_data
+
+    response = await deepseek.chat.completions.create(
+        model="deepseek-chat",
+        response_format={"type": "json_object"},
+        messages=[
+            {
+                "role": "system",
+                "content": "Respond with JSON: {\"related_titles\": <" + RELATED_TITLES_INSTRUCTION + ">}.",
+            },
+            {
+                "role": "user",
+                "content": f"Titles: {parsed_data.get('titles', [])}\nSkills: {parsed_data.get('skills', [])}\nSummary: {parsed_data.get('summary', '')}",
+            },
+        ],
+    )
+    related = json.loads(response.choices[0].message.content).get("related_titles") or []
+    return {**parsed_data, "related_titles": [t for t in related if isinstance(t, str) and t.strip()]}

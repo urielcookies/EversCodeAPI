@@ -8,7 +8,7 @@ own work types, plus a `remote_anywhere` flag. The legacy one is a single `work_
 `preferred_location` + `radius_miles`. Everything here reads through `locations()` and
 `remote_anywhere()`, which convert the legacy shape, so callers never branch on it.
 """
-from apps.ever_apply.schemas import WorkType
+from apps.ever_apply.schemas import SearchMode, WorkType
 
 REMOTE = WorkType.REMOTE.value
 HYBRID = WorkType.HYBRID.value
@@ -19,6 +19,10 @@ ALL = WorkType.ALL.value
 # nationwide remote search gets — local results are what the user can't find elsewhere
 LOCAL_WEIGHT = 3
 REMOTE_ANYWHERE_WEIGHT = 1
+
+# Each term is its own Indeed search per plan, so this caps searches at plans × 3
+MAX_SEARCH_TERMS = 3
+DEFAULT_SEARCH_TERMS = ["software engineer"]
 
 
 def _value(v):
@@ -121,11 +125,36 @@ def build_search_plans(prefs: dict) -> list:
     return [{"remote": None, "location": "", "radius": None, "allowed": None, "weight": 1}]
 
 
-def plan_max_rows(plan: dict, plans: list, total: int) -> int:
-    """This plan's share of the per-user row budget — split by weight rather than
-    multiplying Apify spend by the number of searches."""
+def search_terms(parsed_data: dict, prefs: dict) -> list[str]:
+    """The job titles to search, one Indeed query each.
+
+    Indeed requires every word of a query to match, so gluing titles into one query
+    narrows the search instead of widening it — each title runs on its own. Broad mode
+    (the default) adds the related titles picked from the resume.
+    """
+    prefs = prefs or {}
+    parsed_data = parsed_data or {}
+    terms = list(parsed_data.get("titles") or [])
+    if _value(prefs.get("search_mode")) != SearchMode.FOCUSED.value:
+        terms += parsed_data.get("related_titles") or []
+
+    # Case-insensitive dedupe — "Software Engineer" and "software engineer" are one search
+    seen = set()
+    unique = []
+    for term in terms:
+        key = (term or "").strip().lower()
+        if key and key not in seen:
+            seen.add(key)
+            unique.append(term.strip())
+    return unique[:MAX_SEARCH_TERMS] or DEFAULT_SEARCH_TERMS
+
+
+def plan_max_rows(plan: dict, plans: list, total: int, term_count: int = 1) -> int:
+    """Rows for one term of this plan — the plan's share of the per-user row budget,
+    split by weight and then across its terms, rather than multiplying Apify spend by
+    the number of searches."""
     total_weight = sum(p["weight"] for p in plans)
-    return max(1, total * plan["weight"] // total_weight)
+    return max(1, total * plan["weight"] // total_weight // term_count)
 
 
 def allows(job_remote_type, allowed) -> bool:

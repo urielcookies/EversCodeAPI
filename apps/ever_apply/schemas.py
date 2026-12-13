@@ -30,6 +30,13 @@ class WorkType(str, enum.Enum):
 MAX_LOCATIONS = 3
 
 
+class SearchMode(str, enum.Enum):
+    """Which job titles to search. Focused uses only the resume's own titles; broad
+    adds the related titles picked from the resume."""
+    FOCUSED = "focused"
+    BROAD = "broad"
+
+
 class LocationPreference(BaseModel):
     """One place to search, and which arrangements to keep from it.
 
@@ -48,6 +55,9 @@ class ParsedData(BaseModel):
     seniority: Seniority
     years_exp: int
     summary: str
+    # Broader titles this person also fits, searched in broad mode. Empty on resumes
+    # parsed before it existed — services.resume.ensure_related_titles fills it in.
+    related_titles: list[str] = []
 
 
 class UserPreferenceRead(BaseModel):
@@ -61,6 +71,7 @@ class UserPreferenceRead(BaseModel):
     min_match_score: Optional[int] = None
     locations: Optional[list[LocationPreference]] = None
     remote_anywhere: Optional[bool] = None
+    search_mode: SearchMode = SearchMode.BROAD
 
     # DEPRECATED mirror of work_type. A browser still running the pre-rename frontend
     # reads `remote_type`; without this it would see nothing, fall back to its "remote"
@@ -102,6 +113,7 @@ class UserPreferencesUpdate(BaseModel):
     min_match_score: Optional[int] = None
     locations: Optional[list[LocationPreference]] = Field(default=None, max_length=MAX_LOCATIONS)
     remote_anywhere: Optional[bool] = None
+    search_mode: Optional[SearchMode] = None
 
 
 class UserRead(BaseModel):
