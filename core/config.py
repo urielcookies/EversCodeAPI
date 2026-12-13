@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     EVER_APPLY_SCHEDULER_ENABLED: bool = True  # Set to false to disable cron jobs
     RESEND_API_KEY: str = ""                  # Resend → API Keys; empty disables email alerts
     EVER_APPLY_EMAIL_FROM: str = "EverApply <alerts@everscode.com>"  # Must be on a Resend-verified domain
+    EVER_APPLY_APP_URL: str = "https://everapply.everscode.com"      # Frontend base URL for links in emails
     EVER_APPLY_PRICE: int = 40                # Monthly subscription price in USD
     EVER_APPLY_APIFY_PPR: float = 5.0         # Apify price per 1,000 results (PPR)
     EVER_APPLY_DEEPSEEK_COST: float = 1.47    # Estimated DeepSeek cost per active user/month

@@ -3,10 +3,11 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update
 from urllib.parse import urlparse
+from datetime import datetime
 
 from core.config import settings
 from core.database import get_db
-from apps.ever_apply.models import User
+from apps.ever_apply.models import JobMatch, User
 from apps.ever_apply.schemas import UserRead, UserPreferenceRead, UserPreferencesUpdate, ParsedDataUpdate, UserUpdate, WorkType
 from apps.ever_apply.services.clerk import get_current_clerk_user
 from apps.ever_apply.services.resume import upload_resume, delete_resume, extract_text, parse_resume
@@ -120,7 +121,18 @@ async def update_user(
 
     updates = body.model_dump(exclude_unset=True)
     if updates:
+        # Read before the update — the ORM update syncs the in-session user, so
+        # checking afterwards would always see the new value
+        alerts_were_enabled = user.email_alerts_enabled
         await db.execute(update(User).where(User.clerk_user_id == clerk_user["sub"]).values(**updates))
+        # Turning alerts on starts from now — matches found while they were off are
+        # already on the dashboard and shouldn't arrive as one big backlog email
+        if updates.get("email_alerts_enabled") and not alerts_were_enabled:
+            await db.execute(
+                update(JobMatch)
+                .where(JobMatch.user_id == user.id, JobMatch.emailed_at.is_(None))
+                .values(emailed_at=datetime.utcnow())
+            )
         await db.commit()
         await db.refresh(user)
 

@@ -182,7 +182,18 @@ async def trigger_fetch(db: AsyncSession = Depends(get_db)):
             matched += 1
 
     await db.commit()
-    return {"jobs_fetched": total_jobs, "matches_created": matched}
+
+    # One digest per user with alerts on — a failed send doesn't fail the fetch
+    from apps.ever_apply.services.email_alerts import send_match_alerts
+    emails_sent = 0
+    for user in users:
+        try:
+            if await send_match_alerts(db, user):
+                emails_sent += 1
+        except Exception:
+            pass
+
+    return {"jobs_fetched": total_jobs, "matches_created": matched, "emails_sent": emails_sent}
 
 
 # POST /admin/score-jobs

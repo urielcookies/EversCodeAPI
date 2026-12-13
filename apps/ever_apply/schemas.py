@@ -88,6 +88,7 @@ class UserPreferenceRead(BaseModel):
 
 class UserUpdate(BaseModel):
     scraping_enabled: Optional[bool] = None
+    email_alerts_enabled: Optional[bool] = None
 
 
 class ParsedDataUpdate(BaseModel):
@@ -124,6 +125,7 @@ class UserRead(BaseModel):
     is_whitelisted: bool = False
     is_paid: bool = False
     scraping_enabled: bool = True
+    email_alerts_enabled: bool = False
     trial_expired: bool = False
     trial_expires_at: Optional[datetime] = None
     parsed_data: Optional[ParsedData] = None

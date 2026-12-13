@@ -33,6 +33,7 @@ class User(Base):
     is_whitelisted = Column(Boolean, default=False, nullable=False)
     is_paid = Column(Boolean, default=False, nullable=False)
     scraping_enabled = Column(Boolean, default=True, nullable=False)
+    email_alerts_enabled = Column(Boolean, default=False, nullable=False)
     paid_at = Column(DateTime, nullable=True)
     total_ats_resumes_generated = Column(Integer, default=0, nullable=False)
     custom_ats_count = Column(Integer, default=0, nullable=False)
@@ -90,6 +91,8 @@ class JobMatch(Base):
     status = Column(Enum(MatchStatus), default=MatchStatus.NEW, nullable=False)
     ats_resume_url = Column(String, nullable=True)
     ats_resume_generated_at = Column(DateTime, nullable=True)
+    # Set once this match goes out in an email alert, so it's never emailed twice
+    emailed_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     user = relationship("User", back_populates="matches")
     job = relationship("Job", back_populates="matches")

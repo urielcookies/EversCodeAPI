@@ -200,6 +200,15 @@ async def fetch_and_score():
 
             await db.commit()
             logger.info(f"fetch_and_score: done — {total_jobs} jobs fetched, {matched} new matches created")
+
+            # One digest per user with alerts on. A failed send never fails the run —
+            # those matches stay unemailed and go out with the next one.
+            from apps.ever_apply.services.email_alerts import send_match_alerts
+            for user in users:
+                try:
+                    await send_match_alerts(db, user)
+                except Exception:
+                    logger.exception(f"fetch_and_score: email alert failed for user {user.id}")
     except Exception:
         logger.exception("fetch_and_score failed")
 
