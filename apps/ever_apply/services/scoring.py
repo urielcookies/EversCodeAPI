@@ -26,7 +26,7 @@ async def score_match(resume_summary: str, job_description: str, user_preference
                 "role": "system",
                 "content": (
                     "You are a technical recruiter scoring resume-to-job fit. "
-                    "Respond with JSON: {\"score\": <0-100>, \"reason\": <one sentence>}. "
+                    "Respond with JSON: {\"score\": <0-100>, \"reason\": <1-2 short sentences>}. "
                     f"{preference_instruction}"
                     "Scoring guide: "
                     "90-100 = strong match on all required skills and correct seniority level; "
@@ -37,7 +37,13 @@ async def score_match(resume_summary: str, job_description: str, user_preference
                     "Treat these as equivalent: JavaScript = Node.js = TypeScript, "
                     "React = Frontend Engineer, Python = Backend Engineer, "
                     "REST APIs = RESTful APIs = API development. "
-                    "In the reason, name the strongest skill overlap and list up to 3 specific missing keywords the candidate should add to their resume to improve this match."
+                    "Write the reason to the job seeker directly in second person (\"you\", \"your\"); never say \"the candidate\". "
+                    "Keep it under 30 words. "
+                    "Do not list the skills they already have; the reader knows their own resume. "
+                    "Focus on what is specific to this job: what the role actually is, plus anything that stands out, "
+                    "such as a required skill they lack, a seniority mismatch, on-call duties, or contract/part-time terms. "
+                    "Do not give resume or keyword advice. "
+                    "Example: \"Solid fit: React/Node product work at your level. They require automated testing and accessibility experience, so expect questions there.\""
                 ),
             },
             {
