@@ -50,6 +50,10 @@ class Settings(BaseSettings):
     ATS_TARGETED_LIMIT_PAID: int = 10         # Targeted ATS limit: paid users
     ATS_TARGETED_LIMIT_WHITELISTED: int = 20  # Targeted ATS limit: whitelisted users
 
+    # portfolio
+    PORTFOLIO_CONTACT_EMAIL: str = ""         # Where contact form messages go; empty disables the email
+    PORTFOLIO_EMAIL_FROM: str = "portfolio@everscode.com"  # Must be on a Resend-verified domain
+
     class Config:
         env_file = ".env"
         env_file_encoding = "utf-8"

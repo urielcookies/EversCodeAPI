@@ -17,6 +17,7 @@ from core.database import Base
 import apps.app_one.models  # noqa: F401
 import apps.blog_demo.models  # noqa: F401
 import apps.ever_apply.models  # noqa: F401
+import apps.portfolio.models  # noqa: F401
 
 config = context.config
 
