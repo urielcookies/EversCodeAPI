@@ -75,21 +75,33 @@ Return only valid JSON, no extra text.""",
     # Validate parsed output looks like a real resume
     if not parsed.name.strip() or not parsed.skills:
         raise HTTPException(status_code=400, detail="Could not parse resume. Please upload your actual resume.")
-    return parsed.model_dump()
+    return {**parsed.model_dump(), "related_titles_version": RELATED_TITLES_VERSION}
 
 
-# Shared by the parse prompt and the backfill below so both pick titles the same way
+# Shared by the parse prompt and the backfill below so both pick titles the same way.
+# Measured on Indeed (Albuquerque, 7 days): "Software Engineer" found 26 jobs, 15 of
+# them new, while niche titles like "Frontend Engineer" (1) and "React Developer" (3)
+# found nothing the broad ones missed — so the picks favor high-volume phrasings and
+# leave fit to the match score.
 RELATED_TITLES_INSTRUCTION = (
-    "list of 2-3 common, broad job titles this person is also qualified for, as job "
-    "postings word them (e.g. \"Software Engineer\"), not already in titles. Keep "
-    "them short — they're used as job search queries"
+    "list of 3 short job search queries (2-3 words each) for roles this person fits, "
+    "most commonly posted first. Use the generic phrasing job postings use most, e.g. "
+    "\"Software Engineer\", \"Software Developer\", \"Full Stack Developer\". Include the "
+    "broad umbrella title for their field, and a shorter generic form of their main title "
+    "if it's wordy (\"Full Stack Web Developer\" -> \"Full Stack Developer\"). No "
+    "seniority words, no niche or single-technology titles like \"React Developer\""
 )
+# Bump when the instruction changes — generated related titles older than this are
+# regenerated on the next fetch, unless the user edited them in Settings
+RELATED_TITLES_VERSION = 2
 
 
-# 4. Pick related titles for a resume parsed before they existed. Returns the user's
-# parsed_data with them filled in; the caller saves it so this runs once per user.
+# 4. Pick related titles for a resume parsed before they existed, or with an older
+# instruction. Returns the user's parsed_data with them filled in; the caller saves it
+# so this runs once per user per version.
 async def ensure_related_titles(parsed_data: dict) -> dict:
-    if parsed_data.get("related_titles"):
+    current = parsed_data.get("related_titles_version", 1 if parsed_data.get("related_titles") else 0)
+    if parsed_data.get("related_titles_edited") or (parsed_data.get("related_titles") and current >= RELATED_TITLES_VERSION):
         return parsed_data
 
     response = await deepseek.chat.completions.create(
@@ -107,4 +119,8 @@ async def ensure_related_titles(parsed_data: dict) -> dict:
         ],
     )
     related = json.loads(response.choices[0].message.content).get("related_titles") or []
-    return {**parsed_data, "related_titles": [t for t in related if isinstance(t, str) and t.strip()]}
+    return {
+        **parsed_data,
+        "related_titles": [t for t in related if isinstance(t, str) and t.strip()],
+        "related_titles_version": RELATED_TITLES_VERSION,
+    }

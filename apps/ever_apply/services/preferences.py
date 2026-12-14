@@ -8,6 +8,8 @@ own work types, plus a `remote_anywhere` flag. The legacy one is a single `work_
 `preferred_location` + `radius_miles`. Everything here reads through `locations()` and
 `remote_anywhere()`, which convert the legacy shape, so callers never branch on it.
 """
+import re
+
 from apps.ever_apply.schemas import SearchMode, WorkType
 
 REMOTE = WorkType.REMOTE.value
@@ -146,6 +148,13 @@ def search_terms(parsed_data: dict, prefs: dict) -> list[str]:
         if key and key not in seen:
             seen.add(key)
             unique.append(term.strip())
+
+    # Drop a term another one already covers: every Indeed match for "Full Stack Web
+    # Developer" also matches "Full Stack Developer", so the narrower search only spends
+    # a slot of the cap. Hyphens count as spaces ("Full-Stack" = "Full Stack").
+    words = {t: frozenset(re.findall(r"[a-z0-9.+#]+", t.lower().replace("-", " "))) for t in unique}
+    unique = [t for t in unique if not any(words[o] < words[t] for o in unique if o != t)]
+
     return unique[:MAX_SEARCH_TERMS] or DEFAULT_SEARCH_TERMS
 
 

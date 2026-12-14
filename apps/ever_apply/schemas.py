@@ -58,6 +58,8 @@ class ParsedData(BaseModel):
     # Broader titles this person also fits, searched in broad mode. Empty on resumes
     # parsed before it existed — services.resume.ensure_related_titles fills it in.
     related_titles: list[str] = []
+    # Set once the user edits related titles in Settings, so they're never regenerated
+    related_titles_edited: bool = False
 
 
 class UserPreferenceRead(BaseModel):
@@ -97,6 +99,7 @@ class ParsedDataUpdate(BaseModel):
     years_exp: Optional[int] = None
     titles: Optional[list[str]] = None
     summary: Optional[str] = None
+    related_titles: Optional[list[str]] = None
 
 
 class UserPreferencesUpdate(BaseModel):
@@ -126,6 +129,7 @@ class UserRead(BaseModel):
     is_paid: bool = False
     scraping_enabled: bool = True
     email_alerts_enabled: bool = False
+    search_terms: list[str] = []
     trial_expired: bool = False
     trial_expires_at: Optional[datetime] = None
     parsed_data: Optional[ParsedData] = None

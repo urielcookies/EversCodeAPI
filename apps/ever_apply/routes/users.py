@@ -160,6 +160,9 @@ async def update_parsed_data(
     # Serialize seniority enum to its string value for JSONB storage
     if "seniority" in updates and updates["seniority"] is not None:
         updates["seniority"] = updates["seniority"].value
+    # Related titles the user edited are theirs — never regenerate over them
+    if "related_titles" in updates and updates["related_titles"] != user.parsed_data.get("related_titles"):
+        updates["related_titles_edited"] = True
     user.parsed_data = {**user.parsed_data, **updates}
 
     await db.commit()

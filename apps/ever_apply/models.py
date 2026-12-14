@@ -42,6 +42,15 @@ class User(Base):
     matches = relationship("JobMatch", back_populates="user")
 
     @property
+    def search_terms(self) -> list[str]:
+        """The job titles the next fetch will actually search, after dedupe, pruning and
+        the cap — shown in Settings so a cut-off title isn't a mystery."""
+        if not self.parsed_data:
+            return []
+        from apps.ever_apply.services.preferences import search_terms
+        return search_terms(self.parsed_data, self.preferences)
+
+    @property
     def trial_expired(self) -> bool:
         if self.is_whitelisted or self.is_paid:
             return False
