@@ -139,6 +139,7 @@ class JobRead(BaseModel):
     company: str
     location: Optional[str] = None
     remote_type: Optional[RemoteType] = None
+    source: Optional[str] = None
     source_url: str
     description: Optional[str] = None
     posted_at: Optional[datetime] = None
