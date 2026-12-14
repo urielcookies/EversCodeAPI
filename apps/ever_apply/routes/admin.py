@@ -72,7 +72,7 @@ async def cleanup_jobs(db: AsyncSession = Depends(get_db)):
 @router.post("/fetch-jobs", dependencies=[Depends(verify_admin_key)])
 async def trigger_fetch(db: AsyncSession = Depends(get_db)):
     from apps.ever_apply.services.scraper import fetch_all_jobs
-    from apps.ever_apply.services.scoring import build_resume_context, score_match
+    from apps.ever_apply.services.scoring import build_resume_context, detected_work_type, score_match
     from apps.ever_apply.services.preferences import allows, build_search_plans, plan_max_rows, search_terms
     from apps.ever_apply.services.resume import ensure_related_titles
 
@@ -173,6 +173,14 @@ async def trigger_fetch(db: AsyncSession = Depends(get_db)):
             result = await score_match(resume_context, description, user_preferences=prefs)
             score = result.get("score", 0)
             reason = result.get("reason", "")
+
+            # No work type from the job board — take the one the scorer read from the
+            # description, and drop the match if this job's search doesn't keep it
+            if not job.remote_type and (detected := detected_work_type(result)):
+                job.remote_type = detected
+                if not allows(job.remote_type, allowed):
+                    continue
+
             db.add(JobMatch(user_id=user.id, job_id=job.id, score=score, reason=reason))
             matched += 1
 

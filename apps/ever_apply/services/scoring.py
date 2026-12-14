@@ -1,6 +1,7 @@
 import json
 from openai import AsyncOpenAI
 from core.config import settings
+from apps.ever_apply.models import RemoteType
 
 # DeepSeek client — identical to OpenAI client, only base_url differs
 deepseek = AsyncOpenAI(api_key=settings.DEEPSEEK_API_KEY, base_url=settings.DEEPSEEK_BASE_URL)
@@ -43,7 +44,9 @@ async def score_match(resume_summary: str, job_description: str, user_preference
                 "role": "system",
                 "content": (
                     "You are a technical recruiter deciding whether this person should apply to this job today. "
-                    "Respond with JSON: {\"score\": <0-100>, \"reason\": <1-2 short sentences>}. "
+                    "Respond with JSON: {\"score\": <0-100>, \"reason\": <1-2 short sentences>, \"work_type\": <\"remote\", \"hybrid\", \"onsite\", or \"unknown\">}. "
+                    "work_type is what the job description says about where the work happens: remote = fully remote; "
+                    "hybrid = any mix of office and remote days (e.g. onsite 4 days a week); onsite = in an office every day, including \"100% onsite\" or \"Day 1 onsite\"; unknown = it doesn't say. "
                     f"{preference_instruction}"
                     "Use the full range and any integer — not just multiples of 5. "
                     "Judge level from the person's years of experience and past titles, against the years and level the job asks for. "
@@ -79,3 +82,12 @@ async def score_match(resume_summary: str, job_description: str, user_preference
         ],
     )
     return json.loads(response.choices[0].message.content)
+
+
+def detected_work_type(result: dict) -> RemoteType | None:
+    """The work type the scorer read from the description, or None when it couldn't
+    tell. LinkedIn items carry no work type at all, and many Indeed ones don't either."""
+    try:
+        return RemoteType(result.get("work_type"))
+    except ValueError:
+        return None
