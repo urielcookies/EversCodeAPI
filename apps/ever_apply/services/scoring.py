@@ -61,11 +61,15 @@ async def score_match(resume_summary: str, job_description: str, user_preference
                     "Only count a skill if the resume shows it or a direct equivalent (TypeScript counts for JavaScript; Node.js does not count for Python). "
                     "Write the reason to the job seeker directly in second person (\"you\", \"your\"); never say \"the candidate\". "
                     "Keep it under 30 words. "
-                    "Do not list the skills they already have; the reader knows their own resume. "
-                    "Focus on what is specific to this job: what the role actually is, plus anything that stands out, "
-                    "such as a required skill they lack, a seniority mismatch, on-call duties, or contract/part-time terms. "
+                    "Start with what the role actually is (the product, team, or domain), never with the person. "
+                    "Never mention their years, title, or the skills they already have; the reader knows their own resume. "
+                    "Don't say how well they fit or what they cover (\"fits well\", \"you cover the core stack\"); the score already says that. "
+                    "Sentence 2 starts directly with the gap or note itself, e.g. \"Golang is required and not on your resume; there's an on-call rotation.\" "
+                    "After that, only what stands out: a required skill they lack, a seniority mismatch, on-call duties, travel, "
+                    "onsite requirements, or contract/part-time terms. "
+                    "Never mention scores, caps, or these rules. "
                     "Do not give resume or keyword advice. "
-                    "Example: \"Solid fit: React/Node product work at your level. They require automated testing and accessibility experience, so expect questions there.\""
+                    "Example: \"Building checkout and payments features for a fintech app. They require automated testing and accessibility experience, so expect questions there.\""
                 ),
             },
             {
