@@ -6,6 +6,10 @@ from apps.ever_apply.models import RemoteType
 # DeepSeek client — identical to OpenAI client, only base_url differs
 deepseek = AsyncOpenAI(api_key=settings.DEEPSEEK_API_KEY, base_url=settings.DEEPSEEK_BASE_URL)
 
+# "deepseek-chat" was retired as a model name on 2026-07-24 and only still answers as an
+# alias for deepseek-flash, so every EverApply call names the real model directly
+DEEPSEEK_MODEL = "deepseek-flash"
+
 
 def build_resume_context(parsed_data: dict) -> str:
     """What the scorer sees of the resume. Titles and years let it judge level against
@@ -36,7 +40,7 @@ async def score_match(resume_summary: str, job_description: str, user_preference
     pref_context = ""
 
     response = await deepseek.chat.completions.create(
-        model="deepseek-chat",
+        model=DEEPSEEK_MODEL,
         temperature=0,
         response_format={"type": "json_object"},
         messages=[

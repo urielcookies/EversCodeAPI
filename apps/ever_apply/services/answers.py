@@ -6,7 +6,7 @@ voluntary self-identification surveys are skipped — those take seconds to fill
 """
 import json
 
-from apps.ever_apply.services.scoring import deepseek
+from apps.ever_apply.services.scoring import DEEPSEEK_MODEL, deepseek
 
 MAX_PAGE_CHARS = 30000  # a long Greenhouse page with the full description is ~10k
 
@@ -35,7 +35,7 @@ SYSTEM_PROMPT = (
 async def answer_application_questions(resume_text: str, page_text: str) -> list[dict]:
     """[{question, answer}] for each open-ended question found in `page_text`."""
     response = await deepseek.chat.completions.create(
-        model="deepseek-chat",
+        model=DEEPSEEK_MODEL,
         temperature=0.7,  # some variety so answers don't read templated across applications
         response_format={"type": "json_object"},
         messages=[

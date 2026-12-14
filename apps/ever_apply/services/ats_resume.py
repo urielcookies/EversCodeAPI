@@ -15,6 +15,7 @@ from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, HRFlowable
 from reportlab.platypus.flowables import KeepInFrame
 
 from core.config import settings
+from apps.ever_apply.services.scoring import DEEPSEEK_MODEL
 
 deepseek = AsyncOpenAI(api_key=settings.DEEPSEEK_API_KEY, base_url=settings.DEEPSEEK_BASE_URL)
 
@@ -46,7 +47,7 @@ async def download_resume_text(resume_url: str) -> str:
 async def generate_ats_content(resume_text: str, job_description: str) -> dict:
     """Call DeepSeek to produce an ATS-optimized resume as structured JSON."""
     response = await deepseek.chat.completions.create(
-        model="deepseek-chat",
+        model=DEEPSEEK_MODEL,
         response_format={"type": "json_object"},
         messages=[
             {
@@ -193,7 +194,7 @@ def build_pdf(data: dict) -> bytes:
 async def generate_ideal_content(job_description: str) -> dict:
     """Call DeepSeek to produce a fictional ideal candidate resume as structured JSON."""
     response = await deepseek.chat.completions.create(
-        model="deepseek-chat",
+        model=DEEPSEEK_MODEL,
         response_format={"type": "json_object"},
         messages=[
             {
@@ -251,7 +252,7 @@ certifications may be an empty list if none exist.""",
 async def generate_realistic_content(resume_text: str, job_description: str) -> dict:
     """Call DeepSeek to produce an enhanced resume using real skeleton + AI-generated bullets/skills/summary."""
     response = await deepseek.chat.completions.create(
-        model="deepseek-chat",
+        model=DEEPSEEK_MODEL,
         response_format={"type": "json_object"},
         messages=[
             {

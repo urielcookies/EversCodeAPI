@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from openai import AsyncOpenAI
 from core.config import settings
 from apps.ever_apply.schemas import ParsedData
+from apps.ever_apply.services.scoring import DEEPSEEK_MODEL
 
 # DeepSeek client — identical to OpenAI client, only base_url differs
 deepseek = AsyncOpenAI(api_key=settings.DEEPSEEK_API_KEY, base_url=settings.DEEPSEEK_BASE_URL)
@@ -53,7 +54,7 @@ def extract_text(file_bytes: bytes) -> str:
 # 3. Parse with DeepSeek → structured JSON validated against ParsedData schema
 async def parse_resume(text: str) -> dict:
     response = await deepseek.chat.completions.create(
-        model="deepseek-chat",
+        model=DEEPSEEK_MODEL,
         response_format={"type": "json_object"},
         messages=[
             {
@@ -105,7 +106,7 @@ async def ensure_related_titles(parsed_data: dict) -> dict:
         return parsed_data
 
     response = await deepseek.chat.completions.create(
-        model="deepseek-chat",
+        model=DEEPSEEK_MODEL,
         response_format={"type": "json_object"},
         messages=[
             {
