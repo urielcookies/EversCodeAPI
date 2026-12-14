@@ -12,6 +12,7 @@ from core.database import get_db
 from apps.ever_apply.models import User
 from apps.ever_apply.services.clerk import get_current_clerk_user
 from apps.ever_apply.services.ats_resume import download_resume_text, generate_ats_content, generate_ideal_content, generate_realistic_content, build_pdf
+from apps.ever_apply.services.answers import MAX_PAGE_CHARS, answer_application_questions
 
 router = APIRouter()
 
@@ -26,6 +27,15 @@ class TargetedResumeRequest(BaseModel):
     @classmethod
     def truncate(cls, v: str) -> str:
         return v[:MAX_JOB_DESCRIPTION_CHARS]
+
+
+class AnswersRequest(BaseModel):
+    page_text: str
+
+    @field_validator("page_text")
+    @classmethod
+    def truncate(cls, v: str) -> str:
+        return v[:MAX_PAGE_CHARS]
 
 
 def _get_targeted_limit(user: User) -> int:
@@ -220,3 +230,32 @@ async def get_targeted_usage(
         "limit": daily_limit,
         "remaining": max(0, daily_limit - used),
     }
+
+
+# POST /resumes/answers
+# Answers the free-text questions in a pasted application page from the user's resume.
+# Not counted against the daily resume limit — it's one small DeepSeek call, no PDF.
+@router.post("/answers")
+async def generate_application_answers(
+    body: AnswersRequest,
+    db: AsyncSession = Depends(get_db),
+    clerk_user: dict = Depends(get_current_clerk_user),
+):
+    result = await db.execute(
+        select(User).where(User.clerk_user_id == clerk_user["sub"])
+    )
+    user = result.scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    if not user.resume_url:
+        raise HTTPException(status_code=400, detail="Upload a resume in Settings before generating answers.")
+
+    if user.trial_expired:
+        raise HTTPException(status_code=403, detail="Your trial has expired. Upgrade to continue.")
+
+    if not body.page_text.strip():
+        raise HTTPException(status_code=400, detail="Paste the application page or its questions first.")
+
+    resume_text = await download_resume_text(user.resume_url)
+    return {"answers": await answer_application_questions(resume_text, body.page_text)}
