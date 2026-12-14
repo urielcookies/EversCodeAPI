@@ -1,9 +1,9 @@
-"""Usage report — what EverApply spent since the last report, what's left, and what it did.
+"""Usage report — what EverApply spent over the last 7 days, what's left, and what it did.
 
 Sent to EVER_APPLY_REPORT_EMAIL on the days in EVER_APPLY_REPORT_DAYS (Fridays by
-default) so a provider running dry never comes as a surprise. Apify reports spend only
-per UTC day and DeepSeek only a balance, so each report saves a snapshot and the spend
-shown is the change since the previous one — right for any schedule.
+default) so a provider running dry never comes as a surprise. Nothing is stored: Apify's
+spend comes from its per-day usage API, and DeepSeek — which only reports a balance —
+is estimated from the jobs scored.
 """
 import html
 import logging
@@ -15,12 +15,13 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import settings
-from apps.ever_apply.models import Job, JobMatch, UsageSnapshot, User
+from apps.ever_apply.models import Job, JobMatch, User
 from apps.ever_apply.services.email_alerts import _send
 
 logger = logging.getLogger("ever_apply.usage_report")
 
 MT = ZoneInfo("America/Denver")
+PERIOD_DAYS = 7  # the report covers the last week, matching the Friday schedule
 WARN_AT = 0.8  # warn once 80% of the Apify limit is used
 LOW_RUNWAY_DAYS = 14
 # EVER_APPLY_DEEPSEEK_COST was estimated for 6000 scored jobs per user/month
@@ -45,6 +46,31 @@ async def _apify_usage() -> dict:
     }
 
 
+async def _apify_daily_usage(cycle_date: str | None = None) -> dict:
+    """Apify spend per UTC day for the billing cycle containing `cycle_date` (YYYY-MM-DD),
+    or the current cycle — {date: usd}."""
+    params = {"token": settings.APIFY_API_TOKEN}
+    if cycle_date:
+        params["date"] = cycle_date
+    async with httpx.AsyncClient(timeout=20) as client:
+        response = await client.get("https://api.apify.com/v2/users/me/usage/monthly", params=params)
+        response.raise_for_status()
+    return {
+        day["date"][:10]: day.get("totalUsageCreditsUsd") or 0
+        for day in response.json()["data"].get("dailyServiceUsages") or []
+    }
+
+
+async def _apify_spent_last_days(days: int, cycle_start: datetime) -> float:
+    """Apify spend over the last `days` UTC days. A billing cycle that started inside the
+    window would hide the days before it, so the previous cycle is read too."""
+    first_day = (datetime.now(ZoneInfo("UTC")) - timedelta(days=days - 1)).date().isoformat()
+    usage = await _apify_daily_usage()
+    if first_day < cycle_start.date().isoformat():
+        usage |= await _apify_daily_usage((cycle_start - timedelta(days=1)).date().isoformat())
+    return sum(usd for day, usd in usage.items() if day >= first_day)
+
+
 async def _deepseek_balance() -> float:
     async with httpx.AsyncClient(timeout=20) as client:
         response = await client.get(
@@ -57,13 +83,6 @@ async def _deepseek_balance() -> float:
     return float(usd.get("total_balance") or 0)
 
 
-def _start_of_today_utc() -> datetime:
-    """Midnight Mountain time today, as the naive UTC the database stores."""
-    now_mt = datetime.now(MT)
-    midnight_mt = now_mt.replace(hour=0, minute=0, second=0, microsecond=0)
-    return midnight_mt.astimezone(ZoneInfo("UTC")).replace(tzinfo=None)
-
-
 async def _activity_since(db: AsyncSession, since: datetime) -> dict:
     jobs_by_source = dict(
         (await db.execute(
@@ -73,14 +92,10 @@ async def _activity_since(db: AsyncSession, since: datetime) -> dict:
     matches, top_score = (await db.execute(
         select(func.count(), func.max(JobMatch.score)).where(JobMatch.created_at >= since)
     )).one()
-    week_matches = (await db.execute(
-        select(func.count()).select_from(JobMatch).where(JobMatch.created_at >= datetime.utcnow() - timedelta(days=7))
-    )).scalar()
     return {
         "jobs_by_source": jobs_by_source,
         "matches": matches,
         "top_score": top_score,
-        "week_matches": week_matches,
     }
 
 
@@ -97,14 +112,11 @@ async def _users(db: AsyncSession) -> dict:
 
 
 async def build_report(db: AsyncSession) -> dict:
-    """Gather the numbers and save today's snapshot. A provider that can't be reached
+    """Gather the numbers for the last PERIOD_DAYS. A provider that can't be reached
     shows as unavailable instead of failing the whole report."""
-    previous = (await db.execute(
-        select(UsageSnapshot).order_by(UsageSnapshot.created_at.desc()).limit(1)
-    )).scalar_one_or_none()
-
     try:
         apify = await _apify_usage()
+        apify["spent_period"] = await _apify_spent_last_days(PERIOD_DAYS, apify["cycle_start"])
     except Exception:
         logger.exception("usage report: Apify usage unavailable")
         apify = None
@@ -114,36 +126,13 @@ async def build_report(db: AsyncSession) -> dict:
         logger.exception("usage report: DeepSeek balance unavailable")
         deepseek = None
 
-    # Everything covers the time since the last report, so the numbers stay right whether
-    # it's sent daily or weekly. The first report ever covers today.
-    since = previous.created_at if previous else _start_of_today_utc()
+    since = datetime.utcnow() - timedelta(days=PERIOD_DAYS)
     activity = await _activity_since(db, since)
-    report = {
-        "apify": apify, "deepseek": deepseek, "activity": activity, "users": await _users(db),
-        "since": since.replace(tzinfo=ZoneInfo("UTC")).astimezone(MT),
-    }
+    report = {"apify": apify, "deepseek": deepseek, "activity": activity, "users": await _users(db)}
 
-    # Apify spent since the last report — a new billing cycle starts back at zero, so a
-    # drop means a reset
-    if apify and previous and previous.apify_cycle_usage_usd is not None:
-        delta = apify["used"] - previous.apify_cycle_usage_usd
-        report["apify_today"] = delta if delta >= 0 else apify["used"]
-    else:
-        report["apify_today"] = None
-
-    # DeepSeek spent since the last report — a rising balance means a top-up, so fall
-    # back to the estimate
-    estimate = activity["matches"] * DEEPSEEK_COST_PER_JOB
-    if deepseek is not None and previous and previous.deepseek_balance_usd is not None \
-            and deepseek <= previous.deepseek_balance_usd:
-        report["deepseek_today"] = previous.deepseek_balance_usd - deepseek
-        report["deepseek_today_estimated"] = False
-    else:
-        report["deepseek_today"] = estimate
-        report["deepseek_today_estimated"] = True
-
-    # DeepSeek runway from the last 7 days of scoring, not one day that might be a weekend
-    daily_burn = activity["week_matches"] * DEEPSEEK_COST_PER_JOB / 7
+    # DeepSeek only reports a balance, so the week's spend is estimated from jobs scored
+    report["deepseek_period"] = activity["matches"] * DEEPSEEK_COST_PER_JOB
+    daily_burn = report["deepseek_period"] / PERIOD_DAYS
     report["deepseek_runway_days"] = int(deepseek / daily_burn) if deepseek is not None and daily_burn > 0 else None
 
     if apify:
@@ -153,11 +142,6 @@ async def build_report(db: AsyncSession) -> dict:
         report["apify_projected"] = apify["used"] / elapsed * length
         report["apify_days_left"] = max((apify["cycle_end"] - now).days, 0)
 
-    db.add(UsageSnapshot(
-        apify_cycle_usage_usd=apify["used"] if apify else None,
-        deepseek_balance_usd=deepseek,
-    ))
-    await db.commit()
     return report
 
 
@@ -186,7 +170,7 @@ def _lines(r: dict) -> list[tuple[str, list[tuple[str, str]]]]:
 
     if apify:
         sections.append(("Apify", [
-            ("Spent since last report", money(r["apify_today"])),
+            (f"Spent, last {PERIOD_DAYS} days", money(apify["spent_period"])),
             ("This cycle", f"{money(apify['used'])} of {money(apify['limit'])}"),
             ("Left", money(apify["limit"] - apify["used"])),
             ("Projected this cycle", money(r["apify_projected"])),
@@ -195,16 +179,15 @@ def _lines(r: dict) -> list[tuple[str, list[tuple[str, str]]]]:
     else:
         sections.append(("Apify", [("Status", "unavailable")]))
 
-    deepseek_today = money(r["deepseek_today"]) + (" (est.)" if r["deepseek_today_estimated"] else "")
     runway = r["deepseek_runway_days"]
     sections.append(("DeepSeek", [
-        ("Spent since last report", deepseek_today),
+        (f"Spent, last {PERIOD_DAYS} days", money(r["deepseek_period"]) + " (est.)"),
         ("Balance", money(r["deepseek"])),
         ("Runway", "n/a" if runway is None else f"~{runway} days"),
     ]))
 
     by_source = a["jobs_by_source"]
-    sections.append((f"Activity since {r['since']:%a %b %d, %-I:%M %p} MT", [
+    sections.append((f"Activity, last {PERIOD_DAYS} days", [
         ("Jobs fetched", f"{sum(by_source.values())}" + (
             " (" + ", ".join(f"{k.capitalize()} {v}" for k, v in sorted(by_source.items())) + ")" if by_source else "")),
         ("New matches", str(a["matches"])),
