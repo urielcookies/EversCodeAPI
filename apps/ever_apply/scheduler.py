@@ -94,7 +94,7 @@ async def fetch_and_score():
     from sqlalchemy import select, and_
     from apps.ever_apply.models import Job, JobMatch, User
     from apps.ever_apply.services.scraper import fetch_all_jobs
-    from apps.ever_apply.services.scoring import score_match
+    from apps.ever_apply.services.scoring import build_resume_context, score_match
     from apps.ever_apply.services.preferences import allows, build_search_plans, plan_max_rows, search_terms
     from apps.ever_apply.services.resume import ensure_related_titles
 
@@ -161,8 +161,7 @@ async def fetch_and_score():
                         await db.flush()
 
                     summary = user.parsed_data.get("summary", "")
-                    skills = ", ".join(user.parsed_data.get("skills", []))
-                    resume_context = f"Summary: {summary}\nSkills: {skills}"
+                    resume_context = build_resume_context(user.parsed_data)
                     description = job_data.get("description", "")
                     if not summary or not description:
                         continue

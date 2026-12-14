@@ -6,12 +6,28 @@ from core.config import settings
 deepseek = AsyncOpenAI(api_key=settings.DEEPSEEK_API_KEY, base_url=settings.DEEPSEEK_BASE_URL)
 
 
+def build_resume_context(parsed_data: dict) -> str:
+    """What the scorer sees of the resume. Titles and years let it judge level against
+    what the job asks for — the parsed seniority label is left out because it's often
+    wrong (8 years parsed as "mid") and would mark senior roles as a reach."""
+    parsed_data = parsed_data or {}
+    return (
+        f"Titles held: {', '.join(parsed_data.get('titles', []))}\n"
+        f"Years of experience: {parsed_data.get('years_exp')}\n"
+        f"Summary: {parsed_data.get('summary', '')}\n"
+        f"Skills: {', '.join(parsed_data.get('skills', []))}"
+    )
+
+
 async def score_match(resume_summary: str, job_description: str, user_preferences: dict | None = None) -> dict:
     """
     Ask DeepSeek to score how well a resume matches a job description.
     Returns: {"score": 85, "reason": "Strong React and TypeScript overlap"}
-    Score is 0-100. DeepSeek handles synonym reasoning natively (React = Frontend Engineer).
-    If user_preferences includes remote_type, DeepSeek will return score 0 on work arrangement mismatch.
+    Score is 0-100. `resume_summary` is build_resume_context's output.
+
+    Temperature 0: at the default, the same job scored ~11 points apart between runs
+    (one went 40 -> 78), which made the min-score filter and email alerts a coin flip.
+    At 0, 22 of 25 test jobs scored identically twice.
     """
     prefs = user_preferences or {}
 
@@ -20,23 +36,26 @@ async def score_match(resume_summary: str, job_description: str, user_preference
 
     response = await deepseek.chat.completions.create(
         model="deepseek-chat",
+        temperature=0,
         response_format={"type": "json_object"},
         messages=[
             {
                 "role": "system",
                 "content": (
-                    "You are a technical recruiter scoring resume-to-job fit. "
+                    "You are a technical recruiter deciding whether this person should apply to this job today. "
                     "Respond with JSON: {\"score\": <0-100>, \"reason\": <1-2 short sentences>}. "
                     f"{preference_instruction}"
+                    "Use the full range and any integer — not just multiples of 5. "
+                    "Judge level from the person's years of experience and past titles, against the years and level the job asks for. "
                     "Scoring guide: "
-                    "90-100 = strong match on all required skills and correct seniority level; "
-                    "70-89 = matches core requirements with minor gaps in preferred skills; "
-                    "50-69 = partial match, missing one or more key required skills; "
-                    "below 50 = significant mismatch in skills or seniority. "
-                    "Weight required skills heavily over preferred/nice-to-have skills. "
-                    "Treat these as equivalent: JavaScript = Node.js = TypeScript, "
-                    "React = Frontend Engineer, Python = Backend Engineer, "
-                    "REST APIs = RESTful APIs = API development. "
+                    "90-100 = meets every required skill and the level fits — apply today; "
+                    "80-89 = meets the core requirements and the level fits, minor gaps in preferred skills; "
+                    "65-79 = reasonable fit with one notable gap (a required skill, or the level is one step off); "
+                    "40-64 = several required skills missing, or the level is clearly off; "
+                    "below 40 = wrong field or far off. "
+                    "Hard caps: if a REQUIRED core skill or language is missing (e.g. the role is Java/Spring and they don't list it), score at most 69. "
+                    "If the role is two or more levels off (e.g. Director, Principal, or Staff needing 10+ years for someone with fewer), score at most 59. "
+                    "Only count a skill if the resume shows it or a direct equivalent (TypeScript counts for JavaScript; Node.js does not count for Python). "
                     "Write the reason to the job seeker directly in second person (\"you\", \"your\"); never say \"the candidate\". "
                     "Keep it under 30 words. "
                     "Do not list the skills they already have; the reader knows their own resume. "

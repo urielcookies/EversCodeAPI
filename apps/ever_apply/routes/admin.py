@@ -72,7 +72,7 @@ async def cleanup_jobs(db: AsyncSession = Depends(get_db)):
 @router.post("/fetch-jobs", dependencies=[Depends(verify_admin_key)])
 async def trigger_fetch(db: AsyncSession = Depends(get_db)):
     from apps.ever_apply.services.scraper import fetch_all_jobs
-    from apps.ever_apply.services.scoring import score_match
+    from apps.ever_apply.services.scoring import build_resume_context, score_match
     from apps.ever_apply.services.preferences import allows, build_search_plans, plan_max_rows, search_terms
     from apps.ever_apply.services.resume import ensure_related_titles
 
@@ -134,8 +134,7 @@ async def trigger_fetch(db: AsyncSession = Depends(get_db)):
                 await db.flush()
 
             summary = user.parsed_data.get("summary", "")
-            skills = ", ".join(user.parsed_data.get("skills", []))
-            resume_context = f"Summary: {summary}\nSkills: {skills}"
+            resume_context = build_resume_context(user.parsed_data)
             description = job_data.get("description", "")
             if not summary or not description:
                 continue
@@ -208,7 +207,7 @@ async def trigger_usage_report(db: AsyncSession = Depends(get_db)):
 # Score existing DB jobs against all users — no Apify call
 @router.post("/score-jobs", dependencies=[Depends(verify_admin_key)])
 async def trigger_score(db: AsyncSession = Depends(get_db)):
-    from apps.ever_apply.services.scoring import score_match
+    from apps.ever_apply.services.scoring import build_resume_context, score_match
     from apps.ever_apply.services.preferences import existing_job_allowed
 
     users_result = await db.execute(
@@ -246,8 +245,7 @@ async def trigger_score(db: AsyncSession = Depends(get_db)):
                 continue
 
             summary = user.parsed_data.get("summary", "")
-            skills = ", ".join(user.parsed_data.get("skills", []))
-            resume_context = f"Summary: {summary}\nSkills: {skills}"
+            resume_context = build_resume_context(user.parsed_data)
             if not summary or not job.description:
                 continue
 
