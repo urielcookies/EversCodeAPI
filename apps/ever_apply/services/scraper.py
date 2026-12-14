@@ -196,7 +196,9 @@ def _normalize_linkedin_job(raw: dict) -> dict:
             "company": raw.get("companyName", ""),
             "description": raw.get("descriptionText", ""),
             "location": raw.get("location", ""),
-            "url": raw.get("link", ""),
+            # The link carries per-search tracking params (refId, trackingId), so the same
+            # job would look new in every search — keep the stable /jobs/view/<id> form
+            "url": f"https://www.linkedin.com/jobs/view/{raw['id']}" if raw.get("id") else raw.get("link", ""),
             "salary_min": salary_min,
             "salary_max": salary_max,
             "age": raw.get("postedAtRelative", ""),
