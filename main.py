@@ -18,10 +18,12 @@ from apps.app_one.routes import router as app_one_router
 from apps.blog_demo.routes import router as blog_demo_router
 from apps.ever_apply.routes import router as ever_apply_router
 from apps.ever_apply.scheduler import scheduler
+from apps.portfolio.routes import router as portfolio_router
 
 from apps.app_one.admin import ItemAdmin
 from apps.blog_demo.admin import CategoryAdmin, PostAdmin
 from apps.ever_apply.admin import UserAdmin, JobAdmin, JobMatchAdmin
+from apps.portfolio.admin import ContactSubmissionAdmin
 
 
 @asynccontextmanager
@@ -62,6 +64,7 @@ app.add_middleware(
 app.include_router(app_one_router, prefix="/app-one", tags=["app_one"])
 app.include_router(blog_demo_router, prefix="/blog-demo", tags=["blog_demo"], dependencies=[Depends(verify_api_key)])
 app.include_router(ever_apply_router, prefix="/ever-apply", tags=["ever_apply"])
+app.include_router(portfolio_router, prefix="/portfolio", tags=["portfolio"])
 
 # --- Admin ---
 # SECRET_KEY signs the admin session cookie
@@ -77,6 +80,9 @@ admin.add_view(PostAdmin)
 admin.add_view(UserAdmin)
 admin.add_view(JobAdmin)
 admin.add_view(JobMatchAdmin)
+
+# portfolio
+admin.add_view(ContactSubmissionAdmin)
 
 # --- Static files (create a /static dir if you need to serve assets) ---
 # app.mount("/static", StaticFiles(directory="static"), name="static")
