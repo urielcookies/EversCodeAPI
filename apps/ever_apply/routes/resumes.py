@@ -13,11 +13,15 @@ from apps.ever_apply.models import User
 from apps.ever_apply.services.clerk import get_current_clerk_user
 from apps.ever_apply.services.ats_resume import download_resume_text, generate_ats_content, generate_ideal_content, generate_realistic_content, build_pdf
 from apps.ever_apply.services.answers import MAX_PAGE_CHARS, answer_application_questions
+from apps.ever_apply.services.job_feedback import give_job_feedback
 
 router = APIRouter()
 
 MT = ZoneInfo("America/Denver")
 MAX_JOB_DESCRIPTION_CHARS = 15_000
+# Shared by /answers and /feedback — each call is cheap, but without a cap one user
+# could script thousands of DeepSeek calls and resume downloads
+AI_TOOLS_DAILY_LIMIT = 20
 
 
 class TargetedResumeRequest(BaseModel):
@@ -59,6 +63,20 @@ def _reset_if_needed(user: User) -> None:
     if last_reset_mt < today_mt:
         user.custom_ats_count = 0
         user.custom_ats_last_reset = datetime.utcnow()
+
+
+def _check_ai_tools_limit(user: User) -> None:
+    """Reset the Playground AI tools count on a new MT day, then refuse once it's used up.
+    The caller adds 1 after the DeepSeek call."""
+    last_reset = user.ai_tools_last_reset
+    if last_reset is None or last_reset.replace(tzinfo=timezone.utc).astimezone(MT).date() < datetime.now(MT).date():
+        user.ai_tools_count = 0
+        user.ai_tools_last_reset = datetime.utcnow()
+    if user.ai_tools_count >= AI_TOOLS_DAILY_LIMIT:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Daily limit of {AI_TOOLS_DAILY_LIMIT} answers and feedback reached. Resets at midnight MT.",
+        )
 
 
 # POST /resumes/targeted
@@ -234,7 +252,8 @@ async def get_targeted_usage(
 
 # POST /resumes/answers
 # Answers the free-text questions in a pasted application page from the user's resume.
-# Not counted against the daily resume limit — it's one small DeepSeek call, no PDF.
+# Not counted against the daily resume limit — it's one small DeepSeek call, no PDF —
+# but shares the AI tools daily cap with /feedback.
 @router.post("/answers")
 async def generate_application_answers(
     body: AnswersRequest,
@@ -257,5 +276,54 @@ async def generate_application_answers(
     if not body.page_text.strip():
         raise HTTPException(status_code=400, detail="Paste the application page or its questions first.")
 
+    _check_ai_tools_limit(user)
+
     resume_text = await download_resume_text(user.resume_url)
-    return {"answers": await answer_application_questions(resume_text, body.page_text)}
+    answers = await answer_application_questions(resume_text, body.page_text)
+
+    user.ai_tools_count += 1
+    await db.commit()
+    return {"answers": answers}
+
+
+# POST /resumes/feedback
+# Honest feedback on a pasted job description against the user's resume.
+# Not counted against the daily resume limit — like /answers, one small DeepSeek call,
+# under the same AI tools daily cap.
+@router.post("/feedback")
+async def generate_job_feedback(
+    body: TargetedResumeRequest,
+    db: AsyncSession = Depends(get_db),
+    clerk_user: dict = Depends(get_current_clerk_user),
+):
+    result = await db.execute(
+        select(User).where(User.clerk_user_id == clerk_user["sub"])
+    )
+    user = result.scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    if not user.resume_url:
+        raise HTTPException(status_code=400, detail="Upload a resume in Settings before getting feedback.")
+
+    if user.trial_expired:
+        raise HTTPException(status_code=403, detail="Your trial has expired. Upgrade to continue.")
+
+    if not body.job_description.strip():
+        raise HTTPException(status_code=400, detail="Paste a job description first.")
+
+    _check_ai_tools_limit(user)
+
+    resume_text = await download_resume_text(user.resume_url)
+    feedback = await give_job_feedback(resume_text, body.job_description)
+
+    # Counted even when the text wasn't a job description — it still cost a call
+    user.ai_tools_count += 1
+    await db.commit()
+
+    if feedback is None:
+        raise HTTPException(
+            status_code=400,
+            detail="That doesn't look like a job description. Paste the posting's text, including the requirements.",
+        )
+    return feedback
