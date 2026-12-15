@@ -54,6 +54,10 @@ class Settings(BaseSettings):
     PORTFOLIO_CONTACT_EMAIL: str = ""         # Where contact form messages go; empty disables the email
     PORTFOLIO_EMAIL_FROM: str = "portfolio@everscode.com"  # Must be on a Resend-verified domain
 
+    # rg_construction
+    RG_CONTACT_EMAIL: str = ""                # Where quote requests go; empty disables the email
+    RG_EMAIL_FROM: str = "RG Construction <rg-construction@everscode.com>"  # Must be on a Resend-verified domain
+
     class Config:
         env_file = ".env"
         env_file_encoding = "utf-8"
