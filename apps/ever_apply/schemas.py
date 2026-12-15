@@ -150,6 +150,8 @@ class JobRead(BaseModel):
     expires_at: Optional[datetime] = None
     salary_min: Optional[float] = None
     salary_max: Optional[float] = None
+    company_size: Optional[str] = None
+    applicants: Optional[int] = None
     model_config = {"from_attributes": True}
 
 

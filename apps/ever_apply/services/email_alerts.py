@@ -26,6 +26,7 @@ MAX_JOBS_PER_EMAIL = 20
 SALARY_MAX = 300000
 
 WORK_TYPE_LABELS = {"remote": "Remote", "hybrid": "Hybrid", "onsite": "On-site"}
+COMPANY_SIZE_LABELS = {"small": "Small company", "mid": "Mid-size company", "large": "Large company"}
 
 
 def _passes_dashboard_filters(match: JobMatch, prefs: dict) -> bool:
@@ -57,6 +58,18 @@ def _location_line(match: JobMatch) -> str:
     return " · ".join(p for p in parts if p)
 
 
+def _applicants_label(applicants: int | None) -> str | None:
+    if applicants is None:
+        return None
+    # 25 is LinkedIn's floor — it means 25 or fewer
+    return "Under 25 applicants" if applicants <= 25 else f"{applicants} applicants"
+
+
+def _company_line(match: JobMatch) -> str:
+    parts = [match.job.company, COMPANY_SIZE_LABELS.get(match.job.company_size), _applicants_label(match.job.applicants)]
+    return " · ".join(p for p in parts if p)
+
+
 def _subject(count: int) -> str:
     return f"{count} new job match{'' if count == 1 else 'es'} · EverApply"
 
@@ -64,7 +77,7 @@ def _subject(count: int) -> str:
 def _render_text(matches: list[JobMatch], total: int) -> str:
     lines = [_subject(total), ""]
     for m in matches:
-        lines.append(f"{round(m.score)}  {m.job.title} — {m.job.company}")
+        lines.append(f"{round(m.score)}  {m.job.title} — {_company_line(m)}")
         if _location_line(m):
             lines.append(f"    {_location_line(m)}")
         if m.reason:
@@ -91,7 +104,7 @@ def _render_html(matches: list[JobMatch], total: int) -> str:
             f'<td valign="top" style="font-family:monospace;font-size:18px;font-weight:700;color:#3a8c42;padding-right:14px;">{round(m.score)}</td>'
             '<td valign="top">'
             f'<div style="font-size:15px;font-weight:600;color:#14201a;">{e(m.job.title)}</div>'
-            f'<div style="font-size:13px;color:#56635b;">{e(m.job.company)}</div>'
+            f'<div style="font-size:13px;color:#56635b;">{e(_company_line(m))}</div>'
             f'<div style="font-size:12px;color:#56635b;margin-top:2px;">{e(_location_line(m))}</div>'
             f'<div style="font-size:13px;color:#14201a;margin:8px 0;">{e(m.reason or "")}</div>'
             f'{link}'

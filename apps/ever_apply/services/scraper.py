@@ -231,7 +231,9 @@ async def fetch_linkedin_jobs(
         # AI search broadens the query on its own (it returned control-systems and
         # aerospace roles for "software engineer") — keep the literal search
         "autoConvertToAiSearch": False,
-        "scrapeCompany": False,
+        # Company details carry the headcount the dashboard sizes companies by. Same price
+        # per job, but each one costs an extra page load, so runs take longer
+        "scrapeCompany": True,
     }
     if radius and remote != "remote":
         run_input["distance"] = int(radius)

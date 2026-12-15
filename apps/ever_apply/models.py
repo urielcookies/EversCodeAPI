@@ -90,6 +90,31 @@ class Job(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
     matches = relationship("JobMatch", back_populates="job")
 
+    @property
+    def company_size(self) -> str | None:
+        """"small" (up to 200 people), "mid" (up to 1,000) or "large", read from the scraped
+        item — LinkedIn gives an exact headcount, Indeed a band like "201 to 500", which is
+        sorted by its lower end. None when the board didn't say."""
+        import re
+        raw = self.raw_json or {}
+        count = raw.get("companyEmployeesCount") or raw.get("companyNumEmployees")
+        digits = re.match(r"[\d,]+", str(count or ""))
+        if not digits:
+            return None
+        employees = int(digits.group().replace(",", "") or 0)
+        if employees <= 200:
+            return "small"
+        return "mid" if employees <= 1000 else "large"
+
+    @property
+    def applicants(self) -> int | None:
+        """How many people had applied when the job was scraped — LinkedIn only. 25 is its
+        floor ("be among the first 25"), so it means 25 or fewer."""
+        try:
+            return int((self.raw_json or {}).get("applicantsCount"))
+        except (TypeError, ValueError):
+            return None
+
 class JobMatch(Base):
     __tablename__ = "everapply_jobmatches"
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
