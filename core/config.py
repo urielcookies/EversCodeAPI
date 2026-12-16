@@ -58,6 +58,10 @@ class Settings(BaseSettings):
     RG_CONTACT_EMAIL: str = ""                # Where quote requests go; empty disables the email
     RG_EMAIL_FROM: str = "RG Construction <rg-construction@everscode.com>"  # Must be on a Resend-verified domain
 
+    # eversvoz
+    EVERSVOZ_CLERK_JWKS_URL: str = ""             # EversVoz's own Clerk app → API Keys; empty refuses every request
+    EVERSVOZ_GOOGLE_CREDENTIALS_BASE64: str = ""  # Google text-to-speech service account JSON, base64; empty disables audio
+
     class Config:
         env_file = ".env"
         env_file_encoding = "utf-8"
