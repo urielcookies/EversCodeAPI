@@ -4,6 +4,7 @@ import time
 
 import httpx
 from fastapi import Depends
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -40,6 +41,8 @@ class EversVozRoute(APIRoute):
                 return await handler(request)
             except ApiError as error:
                 return JSONResponse({"error": error.message}, status_code=error.status_code)
+            except RequestValidationError:
+                return JSONResponse({"error": "Solicitud no válida"}, status_code=400)
 
         return handle
 
@@ -79,3 +82,12 @@ async def get_current_user(
     if not payload.get("sub"):
         raise ApiError(401, "Unauthorized")
     return payload
+
+
+async def get_current_email(user: dict = Depends(get_current_user)) -> str:
+    """The email in the Clerk token. Never taken from the request, or anyone could claim another user's credits."""
+    email = (user.get("email") or "").strip().lower()
+    if not email:
+        logger.error("The Clerk session token has no email claim")
+        raise ApiError(401, "Unauthorized")
+    return email

@@ -60,6 +60,7 @@ class Settings(BaseSettings):
 
     # eversvoz
     EVERSVOZ_CLERK_JWKS_URL: str = ""             # EversVoz's own Clerk app → API Keys; empty refuses every request
+    EVERSVOZ_CLERK_SECRET_KEY: str = ""           # EversVoz's own Clerk app → API Keys; needed to delete accounts and import users
     EVERSVOZ_GOOGLE_CREDENTIALS_BASE64: str = ""  # Google text-to-speech service account JSON, base64; empty disables audio
 
     class Config:

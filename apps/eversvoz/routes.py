@@ -5,11 +5,13 @@ from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, ValidationError
 
 from apps.eversvoz import services
+from apps.eversvoz.accounts import router as accounts_router
 from apps.eversvoz.auth import ApiError, EversVozRoute, get_current_user
 
 logger = logging.getLogger("eversvoz")
 
 router = APIRouter(route_class=EversVozRoute, dependencies=[Depends(get_current_user)])
+router.include_router(accounts_router)
 
 MAX_LENGTH = 250
 UNAVAILABLE = "Servicio no disponible. Intenta más tarde."

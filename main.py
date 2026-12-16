@@ -25,6 +25,7 @@ from apps.rg_construction.routes import router as rg_construction_router
 from apps.app_one.admin import ItemAdmin
 from apps.blog_demo.admin import CategoryAdmin, PostAdmin
 from apps.ever_apply.admin import UserAdmin, JobAdmin, JobMatchAdmin
+from apps.eversvoz.admin import EversVozArchivedUserAdmin, EversVozUsageAdmin
 from apps.portfolio.admin import ContactSubmissionAdmin
 from apps.rg_construction.admin import QuoteRequestAdmin
 
@@ -85,6 +86,10 @@ admin.add_view(PostAdmin)
 admin.add_view(UserAdmin)
 admin.add_view(JobAdmin)
 admin.add_view(JobMatchAdmin)
+
+# eversvoz
+admin.add_view(EversVozUsageAdmin)
+admin.add_view(EversVozArchivedUserAdmin)
 
 # portfolio
 admin.add_view(ContactSubmissionAdmin)
