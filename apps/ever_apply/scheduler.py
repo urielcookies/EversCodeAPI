@@ -1,5 +1,6 @@
 import logging
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from core.config import settings
@@ -88,6 +89,24 @@ async def usage_report_job():
         logger.exception("usage_report_job failed")
 
 
+def _fetch_window() -> tuple[int, bool]:
+    """How far back this run looks, in seconds, and whether it searches Indeed.
+
+    Each run looks back to the previous scheduled fetch, so jobs are only paid for once —
+    6am reaches back to 6pm the night before, and Monday 6am to Friday 6pm. The buffer
+    covers postings that land while the previous run is still going.
+
+    Indeed only filters by whole days, so its later runs re-bought the same jobs; it runs
+    once, on the first fetch of the day.
+    """
+    now = datetime.now(ZoneInfo(MT))
+    previous = now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
+    while previous.weekday() >= 5 or previous.hour not in FETCH_HOURS:
+        previous -= timedelta(hours=1)
+    window = now - previous + FETCH_WINDOW_BUFFER
+    return int(window.total_seconds()), now.hour == FETCH_HOURS[0]
+
+
 async def fetch_and_score():
     """Fetch new jobs from Indeed and score them — one Apify call per eligible user."""
     from core.database import AsyncSessionLocal
@@ -98,7 +117,8 @@ async def fetch_and_score():
     from apps.ever_apply.services.preferences import allows, build_search_plans, plan_max_rows, search_terms
     from apps.ever_apply.services.resume import ensure_related_titles
 
-    logger.info("fetch_and_score: starting")
+    posted_within_seconds, include_indeed = _fetch_window()
+    logger.info(f"fetch_and_score: starting — window={posted_within_seconds // 60}m, indeed={include_indeed}")
     try:
         async with AsyncSessionLocal() as db:
             users_result = await db.execute(
@@ -143,7 +163,14 @@ async def fetch_and_score():
                     for term in terms:
                         logger.info(f"fetch_and_score: fetching for user {user.id} — term={term!r}, plan={plan}, max_rows={max_rows}, linkedin_rows={linkedin_rows}")
                         # Indeed + LinkedIn for this search
-                        fetched = await fetch_all_jobs(term, plan, max_rows, linkedin_rows)
+                        fetched = await fetch_all_jobs(
+                            term,
+                            plan,
+                            max_rows,
+                            linkedin_rows,
+                            posted_within_seconds=posted_within_seconds,
+                            include_indeed=include_indeed,
+                        )
                         jobs += [(job_data, plan["allowed"]) for job_data in fetched]
                 total_jobs += len(jobs)
 
@@ -228,6 +255,8 @@ async def fetch_and_score():
 
 
 MT = "America/Denver"
+FETCH_HOURS = (6, 10, 14, 18)
+FETCH_WINDOW_BUFFER = timedelta(minutes=30)
 
 # Jobs expire 24h after posting, so the metric that matters is how fast a new posting
 # reaches the user — not how many we pull. More frequent, smaller runs beat fewer, larger
@@ -241,7 +270,7 @@ MT = "America/Denver"
 #   6pm MT  = 8pm  ET / 5pm PT — West Coast end of day
 # Worst case during the posting window is ~4h, down from ~21h on the old 9am/12pm pair.
 scheduler.add_job(cleanup_job, CronTrigger(day_of_week="mon-fri", hour=5, minute=55, timezone=MT))
-for _hour in (6, 10, 14, 18):
+for _hour in FETCH_HOURS:
     scheduler.add_job(fetch_and_score, CronTrigger(day_of_week="mon-fri", hour=_hour, minute=0, timezone=MT))
 
 # No weekend fetch — barely anything is posted, so those runs cost Apify credits for

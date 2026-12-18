@@ -2,6 +2,7 @@ import re
 import logging
 import httpx
 from datetime import datetime, timedelta
+from urllib.parse import urlencode
 from apify_client import ApifyClient
 from core.config import settings
 
@@ -101,6 +102,7 @@ async def fetch_indeed_jobs(
     remote: str | None = None,
     radius: str | None = None,
     max_rows: int | None = None,
+    from_days: str = "1",
 ) -> list[dict]:
     """Scrape Indeed jobs via Apify actor borderline/indeed-scraper (PPR).
 
@@ -113,7 +115,7 @@ async def fetch_indeed_jobs(
         "query": " ".join(keywords),
         "location": location or "",
         "maxRows": max_rows or settings.EVER_APPLY_MAX_JOBS,
-        "fromDays": "1",
+        "fromDays": from_days,
         # Newest first, not most relevant. Jobs expire after 24h, so surfacing a posting
         # quickly matters more than ranking it — relevance is the scorer's job, not
         # Indeed's. Without this the actor returns its top matches by relevance and a
@@ -215,6 +217,7 @@ async def fetch_linkedin_jobs(
     remote: str | None = None,
     radius: str | None = None,
     max_rows: int | None = None,
+    posted_within_seconds: int | None = None,
 ) -> list[dict]:
     """Scrape LinkedIn jobs via Apify actor curious_coder/linkedin-jobs-scraper.
 
@@ -223,10 +226,20 @@ async def fetch_linkedin_jobs(
     says remote or that are listed country-wide. Takes the same plan values as
     fetch_indeed_jobs so both sources run from one search plan.
     """
-    run_input = {
+    params = {
         "keywords": f"{keyword} remote" if remote == "remote" else keyword,
         "location": "United States" if remote == "remote" else (location or "United States"),
-        "datePosted": "past24Hours",
+        # Only jobs posted since the last run, newest first. The actor's own datePosted
+        # option stops at 24h and returns by relevance, so every run re-bought the same
+        # half-day-old jobs — a search URL takes any window, in seconds
+        "f_TPR": f"r{posted_within_seconds or 86400}",
+        "sortBy": "DD",
+    }
+    if radius and remote != "remote":
+        params["distance"] = radius
+
+    run_input = {
+        "urls": [f"https://www.linkedin.com/jobs/search/?{urlencode(params)}"],
         "limitPerSource": max_rows or settings.EVER_APPLY_LINKEDIN_MAX_JOBS,
         # AI search broadens the query on its own (it returned control-systems and
         # aerospace roles for "software engineer") — keep the literal search
@@ -235,8 +248,6 @@ async def fetch_linkedin_jobs(
         # per job, but each one costs an extra page load, so runs take longer
         "scrapeCompany": True,
     }
-    if radius and remote != "remote":
-        run_input["distance"] = int(radius)
 
     run = apify.actor("curious_coder/linkedin-jobs-scraper").call(run_input=run_input)
     items = apify.dataset(run["defaultDatasetId"]).iterate_items()
@@ -276,20 +287,29 @@ async def fetch_all_jobs(
     plan: dict,
     indeed_rows: int,
     linkedin_rows: int,
+    posted_within_seconds: int | None = None,
+    include_indeed: bool = True,
 ) -> list[dict]:
     """Run one search (a term within a search plan) on every enabled source and return
     the combined jobs. A job on both sources is scored once — the matching loop skips
     a repeat title + company.
 
     LinkedIn is best-effort: if it fails, Indeed's results still come back.
+
+    Indeed only filters by whole days, so its window is rounded up to the actor's
+    1 or 3 day options.
     """
-    all_jobs = await fetch_indeed_jobs(
-        [term],
-        location=plan["location"],
-        remote=plan["remote"],
-        radius=plan["radius"],
-        max_rows=indeed_rows,
-    )
+    all_jobs = []
+    if include_indeed:
+        within_days = (posted_within_seconds or 86400) / 86400
+        all_jobs += await fetch_indeed_jobs(
+            [term],
+            location=plan["location"],
+            remote=plan["remote"],
+            radius=plan["radius"],
+            max_rows=indeed_rows,
+            from_days="1" if within_days <= 1 else "3",
+        )
 
     if settings.EVER_APPLY_LINKEDIN_ENABLED:
         try:
@@ -299,6 +319,7 @@ async def fetch_all_jobs(
                 remote=plan["remote"],
                 radius=plan["radius"],
                 max_rows=linkedin_rows,
+                posted_within_seconds=posted_within_seconds,
             )
         except Exception:
             logger.exception(f"fetch_all_jobs: LinkedIn failed for term={term!r}, plan={plan}")
