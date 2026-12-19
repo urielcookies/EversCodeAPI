@@ -64,6 +64,9 @@ def _normalize_job(raw: dict, source: str) -> dict:
         raw.get("company")
         or raw.get("companyName")
         or (raw.get("employer") or {}).get("name")
+        or raw.get("sourceEmployerName")
+        # Some Indeed listings only name the employer in `source`, which is otherwise "Indeed"
+        or (raw.get("source") if raw.get("source") not in (None, "", "Indeed") else None)
         or ""
     )
 
@@ -126,7 +129,7 @@ async def fetch_indeed_jobs(
         "country": "us",
         "query": " ".join(keywords),
         "location": location or "",
-        "maxRows": max_rows or settings.EVER_APPLY_MAX_JOBS,
+        "maxRows": max_rows or settings.EVER_APPLY_INDEED_MAX_JOBS,
         "fromDays": from_days,
         # Newest first, not most relevant. Jobs expire after 24h, so surfacing a posting
         # quickly matters more than ranking it — relevance is the scorer's job, not

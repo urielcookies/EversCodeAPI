@@ -111,7 +111,7 @@ async def trigger_fetch(db: AsyncSession = Depends(get_db)):
         # Each job keeps the arrangements allowed by the search that found it
         jobs = []
         for plan in plans:
-            max_rows = plan_max_rows(plan, plans, settings.EVER_APPLY_MAX_JOBS, len(terms))
+            max_rows = plan_max_rows(plan, plans, settings.EVER_APPLY_INDEED_MAX_JOBS, len(terms))
             linkedin_rows = plan_max_rows(plan, plans, settings.EVER_APPLY_LINKEDIN_MAX_JOBS, len(terms))
             for term in terms:
                 # Indeed + LinkedIn for this search

@@ -118,6 +118,16 @@ class Job(Base):
         except (TypeError, ValueError):
             return None
 
+    @property
+    def company_website(self) -> str | None:
+        """The company's own site from the scraped item — LinkedIn's companyWebsite (sometimes
+        its careers page) or Indeed's corporateWebsite. Some come without a scheme."""
+        raw = self.raw_json or {}
+        url = raw.get("companyWebsite") or (raw.get("companyLinks") or {}).get("corporateWebsite")
+        if not url:
+            return None
+        return url if url.startswith(("http://", "https://")) else f"https://{url}"
+
 class JobMatch(Base):
     __tablename__ = "everapply_jobmatches"
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)

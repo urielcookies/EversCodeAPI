@@ -152,6 +152,7 @@ class JobRead(BaseModel):
     salary_max: Optional[float] = None
     company_size: Optional[str] = None
     applicants: Optional[int] = None
+    company_website: Optional[str] = None
     model_config = {"from_attributes": True}
 
 

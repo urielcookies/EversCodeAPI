@@ -1,4 +1,5 @@
 import logging
+import re
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -15,6 +16,19 @@ CLEARANCE_KEYWORDS = ["clearance", "ts/sci", "top secret", "dod clearance", "sec
 def _requires_clearance(description: str) -> bool:
     desc = description.lower()
     return any(kw in desc for kw in CLEARANCE_KEYWORDS)
+
+
+# Titles that are never software roles — skipped before scoring so they don't use a
+# DeepSeek call or a dashboard slot
+TITLE_EXCLUDE_KEYWORDS = [
+    "analyst", "technician", "cnc", "machinist", "process engineer",
+    "program manager", "project manager", "product manager",
+]
+
+
+def _excluded_title(title: str) -> bool:
+    title = (title or "").lower()
+    return any(re.search(rf"\b{re.escape(kw)}\b", title) for kw in TITLE_EXCLUDE_KEYWORDS)
 
 
 def _is_eligible(user) -> bool:
@@ -158,7 +172,7 @@ async def fetch_and_score():
                 # Each job keeps the arrangements allowed by the search that found it
                 jobs = []
                 for plan in plans:
-                    max_rows = plan_max_rows(plan, plans, settings.EVER_APPLY_MAX_JOBS, len(terms))
+                    max_rows = plan_max_rows(plan, plans, settings.EVER_APPLY_INDEED_MAX_JOBS, len(terms))
                     linkedin_rows = plan_max_rows(plan, plans, settings.EVER_APPLY_LINKEDIN_MAX_JOBS, len(terms))
                     for term in terms:
                         logger.info(f"fetch_and_score: fetching for user {user.id} — term={term!r}, plan={plan}, max_rows={max_rows}, linkedin_rows={linkedin_rows}")
@@ -199,6 +213,9 @@ async def fetch_and_score():
 
                     # Clearance filter
                     if prefs.get("exclude_clearance") and _requires_clearance(description):
+                        continue
+
+                    if _excluded_title(job_data["title"]):
                         continue
 
                     # Skip if already matched by job ID

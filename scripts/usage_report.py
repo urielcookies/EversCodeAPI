@@ -23,6 +23,8 @@ from core.config import settings
 # Scraper runs 4x/day on weekdays (6am, 10am, 2pm, 6pm MT), never on weekends
 # Average across 30 days: (22 weekdays × 4) / 30 ≈ 2.93 runs/day
 RUNS_PER_DAY = 22 * 4 / 30
+# Indeed only runs on the first fetch of the day
+INDEED_RUNS_PER_DAY = 22 * 1 / 30
 DAYS_PER_MONTH = 30
 
 # EVER_APPLY_DEEPSEEK_COST was estimated for 6000 scored jobs per user/month — scaled
@@ -31,7 +33,7 @@ DEEPSEEK_COST_BASIS_JOBS = 6000
 
 
 def indeed_jobs_per_month() -> float:
-    return settings.EVER_APPLY_MAX_JOBS * RUNS_PER_DAY * DAYS_PER_MONTH
+    return settings.EVER_APPLY_INDEED_MAX_JOBS * INDEED_RUNS_PER_DAY * DAYS_PER_MONTH
 
 
 def linkedin_jobs_per_month() -> float:
@@ -110,7 +112,7 @@ def run_report(users: list, apify_balance: float, deepseek_balance: float):
     print("API costs (est/month)")
     print(f"  Active users:      {n_active:>4}  (free + paying + trial, scraping on)")
     print(f"  Jobs/user/month:   {jobs_per_month:>4.0f}  (max, {RUNS_PER_DAY:.2f} runs/day x {DAYS_PER_MONTH} days)")
-    print(f"    Indeed:          {indeed_jobs_per_month():>4.0f}  ({settings.EVER_APPLY_MAX_JOBS} jobs/run @ ${settings.EVER_APPLY_APIFY_PPR}/1k)")
+    print(f"    Indeed:          {indeed_jobs_per_month():>4.0f}  ({settings.EVER_APPLY_INDEED_MAX_JOBS} jobs/run @ ${settings.EVER_APPLY_APIFY_PPR}/1k)")
     print(f"    LinkedIn:        {linkedin_jobs_per_month():>4.0f}  ({settings.EVER_APPLY_LINKEDIN_MAX_JOBS if settings.EVER_APPLY_LINKEDIN_ENABLED else 0} jobs/run @ ${settings.EVER_APPLY_LINKEDIN_PPR}/1k)")
     print(f"  Apify:             ${apify_cost:>7.2f}  ({n_active} x ${apify_cost / n_active:.2f})" if n_active else f"  Apify:             $  0.00")
     print(f"  DeepSeek:          ${deepseek_cost:>7.2f}  ({n_active} x ${deepseek_per_user:.2f})" if n_active else f"  DeepSeek:          $  0.00")

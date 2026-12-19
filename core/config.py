@@ -26,7 +26,7 @@ class Settings(BaseSettings):
     R2_PUBLIC_URL: str               # Public bucket URL (e.g. https://pub-xxx.r2.dev)
     EVER_APPLY_ADMIN_KEY: str        # Protect /admin/* routes
     CLERK_WEBHOOK_SECRET: str = ""   # Clerk Dashboard → Webhooks → signing secret
-    EVER_APPLY_MAX_JOBS: int = 50             # Max jobs per Apify run — multiply by runs/day for the real bill
+    EVER_APPLY_INDEED_MAX_JOBS: int = 50      # Indeed's per-user budget for its one daily run (6am)
     EVER_APPLY_SCHEDULER_ENABLED: bool = True  # Set to false to disable cron jobs
     EVER_APPLY_LINKEDIN_ENABLED: bool = True   # Also search LinkedIn (curious_coder actor) alongside Indeed
     EVER_APPLY_LINKEDIN_MAX_JOBS: int = 50    # LinkedIn's own per-user per-run budget, split like Indeed's

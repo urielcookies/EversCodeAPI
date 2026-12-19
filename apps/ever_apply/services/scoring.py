@@ -39,6 +39,12 @@ async def score_match(resume_summary: str, job_description: str, user_preference
     preference_instruction = ""
     pref_context = ""
 
+    # Remote roles often hire only in certain states — the scorer checks those against the
+    # places this person can work from
+    locations = [loc.get("name") for loc in prefs.get("locations") or [] if loc.get("name")]
+    if locations:
+        pref_context = f"\nLocations they can work from: {'; '.join(locations)}"
+
     response = await deepseek.chat.completions.create(
         model=DEEPSEEK_MODEL,
         temperature=0,
@@ -65,6 +71,8 @@ async def score_match(resume_summary: str, job_description: str, user_preference
                     "below 40 = wrong field or far off. "
                     "Hard caps: if a REQUIRED core skill or language is missing (e.g. the role is Java/Spring and they don't list it), score at most 69. "
                     "If the role is two or more levels above them (e.g. Director, Principal, or Staff needing 10+ years for someone with fewer), score at most 59. "
+                    "If a remote role only hires in certain states or regions, name them in the reason; "
+                    "if none of the locations they can work from is in one of them, score at most 59. "
                     "Only count a skill if the resume shows it or a direct equivalent (TypeScript counts for JavaScript; Node.js does not count for Python). "
                     "Write the reason to the job seeker directly in second person (\"you\", \"your\"); never say \"the candidate\". "
                     "Keep it under 30 words. "

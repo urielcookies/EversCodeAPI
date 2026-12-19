@@ -59,7 +59,7 @@ apps/ever_apply/
 ```
 POST /admin/fetch-jobs
   └─ admin.py          early exit if no users have a parsed resume (skips Apify call)
-  └─ scraper.py        fetch_all_jobs()  →  N jobs from Indeed (EVER_APPLY_MAX_JOBS, default 100)
+  └─ scraper.py        fetch_all_jobs()  →  N jobs from Indeed (EVER_APPLY_INDEED_MAX_JOBS, default 50)
   └─ admin.py          upsert jobs into everapply_jobs (skip duplicates by source_url)
   └─ scoring.py        score_match(resume_context, job.description)  →  {score, reason}
   └─ admin.py          filters applied before scoring:
@@ -125,7 +125,7 @@ Verifies Clerk JWT using RS256 + JWKS. Called via `Depends(get_current_clerk_use
 5. Store `parsed_data` JSONB + `resume_url` on the User record
 
 ### `scraper.py`
-- **Indeed** — `borderline/indeed-scraper` Apify actor ($5/1000 jobs PPR). Job count controlled by `EVER_APPLY_MAX_JOBS` env var.
+- **Indeed** — `borderline/indeed-scraper` Apify actor ($5/1000 jobs PPR). Job count controlled by `EVER_APPLY_INDEED_MAX_JOBS` env var.
 - **Greenhouse/Lever** — direct public API calls (no Apify, no cost). Currently unused in `fetch_all_jobs` — add company slugs to enable.
 - `_normalize_job()` normalizes all sources into the `Job` model shape. Company resolved from `employer.name` (borderline format). Remote type resolved from `isRemote` boolean first, then `attributes` array (e.g. `["Remote", "Full-time"]`) as fallback.
 - `_parse_age()` parses Indeed's `age` field (e.g. `"16 hours ago"`) to compute accurate `posted_at` and `expires_at = posted_at + 24h`.
@@ -173,7 +173,7 @@ CLERK_JWKS_URL                # Clerk Dashboard → API Keys
 DEEPSEEK_API_KEY
 DEEPSEEK_BASE_URL             # https://api.deepseek.com
 APIFY_API_TOKEN
-EVER_APPLY_MAX_JOBS           # Max jobs per Apify fetch run (default: 100)
+EVER_APPLY_INDEED_MAX_JOBS    # Indeed jobs per daily run (default: 50)
 EVER_APPLY_SCHEDULER_ENABLED  # Set to false to disable cron jobs (default: true)
 R2_ACCOUNT_ID                 # Cloudflare Account ID
 R2_ACCESS_KEY_ID
