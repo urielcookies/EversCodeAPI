@@ -1,4 +1,5 @@
 import re
+import asyncio
 import logging
 import httpx
 from datetime import datetime, timedelta
@@ -30,6 +31,17 @@ def _parse_age(age_str: str) -> datetime:
 
 # Initialize Apify client
 apify = ApifyClient(settings.APIFY_API_TOKEN)
+
+
+async def _run_actor(actor_id: str, run_input: dict) -> list[dict]:
+    """Run an Apify actor and return its items. The Apify client blocks, so it runs in a
+    thread — called directly it froze the server for the whole fetch, the health check
+    stopped answering, and Railway restarted the container mid-run."""
+    def run() -> list[dict]:
+        actor_run = apify.actor(actor_id).call(run_input=run_input)
+        return list(apify.dataset(actor_run["defaultDatasetId"]).iterate_items())
+
+    return await asyncio.to_thread(run)
 
 
 def _normalize_job(raw: dict, source: str) -> dict:
@@ -130,8 +142,7 @@ async def fetch_indeed_jobs(
     if radius:
         run_input["radius"] = radius
 
-    run = apify.actor("borderline/indeed-scraper").call(run_input=run_input)
-    items = apify.dataset(run["defaultDatasetId"]).iterate_items()
+    items = await _run_actor("borderline/indeed-scraper", run_input)
     jobs = [_normalize_job(item, "indeed") for item in items]
 
     # Deduplicate by source_url OR (title, company)
@@ -249,8 +260,7 @@ async def fetch_linkedin_jobs(
         "scrapeCompany": True,
     }
 
-    run = apify.actor("curious_coder/linkedin-jobs-scraper").call(run_input=run_input)
-    items = apify.dataset(run["defaultDatasetId"]).iterate_items()
+    items = await _run_actor("curious_coder/linkedin-jobs-scraper", run_input)
     jobs = [_normalize_linkedin_job(item) for item in items if item.get("link")]
 
     if remote == "remote":
