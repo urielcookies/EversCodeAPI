@@ -4,13 +4,13 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, case
+from sqlalchemy import select, func, case, update
 from sqlalchemy.orm import selectinload
 
 from core.config import settings
 from core.database import get_db
 from apps.ever_apply.models import Job, JobMatch, MatchStatus, User
-from apps.ever_apply.schemas import JobMatchRead, MatchStatusUpdate
+from apps.ever_apply.schemas import JobMatchRead, MarkExportedRequest, MatchStatusUpdate
 from apps.ever_apply.services.clerk import get_current_clerk_user
 from apps.ever_apply.services.ats_resume import _r2_client
 
@@ -78,6 +78,38 @@ async def update_match_status(
     await db.commit()
     await db.refresh(match)
     return match
+
+
+# POST /matches/mark-exported
+# Stamps exported_at on the user's Automated matches that went out in a downloaded export
+@router.post("/mark-exported")
+async def mark_matches_exported(
+    body: MarkExportedRequest,
+    db: AsyncSession = Depends(get_db),
+    clerk_user: dict = Depends(get_current_clerk_user),
+):
+    user_result = await db.execute(
+        select(User).where(User.clerk_user_id == clerk_user["sub"])
+    )
+    user = user_result.scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    if not body.match_ids:
+        return {"updated": 0}
+
+    # Scoped to the user's own Automated matches, so other ids in the list are ignored
+    result = await db.execute(
+        update(JobMatch)
+        .where(
+            JobMatch.id.in_(body.match_ids),
+            JobMatch.user_id == user.id,
+            JobMatch.status == MatchStatus.AUTOMATED,
+        )
+        .values(exported_at=datetime.utcnow())
+    )
+    await db.commit()
+    return {"updated": result.rowcount}
 
 
 # GET /matches/ats-usage

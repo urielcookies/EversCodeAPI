@@ -162,9 +162,14 @@ class JobMatchRead(BaseModel):
     reason: Optional[str] = None
     status: MatchStatus
     ats_resume_url: Optional[str] = None
+    exported_at: Optional[datetime] = None
     job: JobRead
     model_config = {"from_attributes": True}
 
 
 class MatchStatusUpdate(BaseModel):
     status: MatchStatus
+
+
+class MarkExportedRequest(BaseModel):
+    match_ids: list[UUID]

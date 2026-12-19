@@ -11,6 +11,8 @@ class MatchStatus(str, enum.Enum):
     SAVED = "saved"
     APPLIED = "applied"
     DISMISSED = "dismissed"
+    # Queued for the user's own AI agent to apply to, through a Markdown export
+    AUTOMATED = "automated"
 
 class RemoteType(str, enum.Enum):
     REMOTE = "remote"
@@ -140,6 +142,9 @@ class JobMatch(Base):
     ats_resume_generated_at = Column(DateTime, nullable=True)
     # Set once this match goes out in an email alert, so it's never emailed twice
     emailed_at = Column(DateTime, nullable=True)
+    # Set when the match is downloaded in an Automated tab export, so the agent's list never
+    # repeats a job unless the user chooses to re-export it
+    exported_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     user = relationship("User", back_populates="matches")
     job = relationship("Job", back_populates="matches")
