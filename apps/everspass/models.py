@@ -27,7 +27,7 @@ class PhotoSession(Base):
     expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
     total_photos = Column(Integer, nullable=False, default=0)
     total_photos_bytes = Column(BigInteger, nullable=False, default=0)
-    # Only goes up: deleting a photo does not give quota back
+    # Everything ever uploaded, even if deleted since. The storage limit uses total_photos_bytes instead
     quota_bytes_used = Column(BigInteger, nullable=False, default=0)
     short_code_viewer = Column(String, unique=True)
     short_code_editor = Column(String, unique=True)

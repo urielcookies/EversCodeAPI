@@ -30,6 +30,8 @@ SESSION_HOURS = 24
 ROLES = ("viewer", "editor", "owner")
 MAX_PAGE_SIZE = 500
 MAX_TEXT_LENGTH = 200
+# Accounts are identified by their Clerk user ID, guests by a random ID kept in their browser
+ACCOUNT_PREFIX = "user_"
 
 
 def _error(message: str, status: int) -> JSONResponse:
@@ -132,6 +134,29 @@ async def load_session(deviceId: str = "", page: int = 1, per_page: int = 10, db
     }
 
 
+@router.post("/move-sessions")
+async def move_sessions(request: Request, db: AsyncSession = Depends(get_db)):
+    """Give a guest's sessions to the account they logged in to. Safe to repeat."""
+    data = await _json_body(request)
+    guest_id = data.get("from_device_id")
+    account_id = data.get("to_device_id")
+
+    if not all(isinstance(value, str) and 0 < len(value) <= MAX_TEXT_LENGTH for value in (guest_id, account_id)):
+        return _error("from_device_id and to_device_id are required", 400)
+    if guest_id.startswith(ACCOUNT_PREFIX) or not account_id.startswith(ACCOUNT_PREFIX):
+        return _error("Sessions can only move from a guest to an account", 400)
+
+    moved = (await db.scalars(
+        update(PhotoSession).where(PhotoSession.device_id == guest_id, PhotoSession.expires_at > utcnow())
+        .values(device_id=account_id)
+        .returning(PhotoSession.id)
+    )).all()
+    for session_id in moved:
+        await services.notify_session(db, "update", session_id, account_id)
+    await db.commit()
+    return {"moved": len(moved)}
+
+
 @router.delete("/delete-session/{session_id}")
 async def delete_session(session_id: str, db: AsyncSession = Depends(get_db)):
     session = await db.get(PhotoSession, session_id)
@@ -210,7 +235,7 @@ async def upload_photos(
 
     quota = settings.EVERSPASS_FREE_TIER_QUOTA_BYTES
     used = int(await db.scalar(
-        select(func.coalesce(func.sum(PhotoSession.quota_bytes_used), 0)).where(PhotoSession.device_id == device_id)
+        select(func.coalesce(func.sum(PhotoSession.total_photos_bytes), 0)).where(PhotoSession.device_id == device_id)
     ))
 
     successful: list[dict] = []
