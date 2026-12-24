@@ -164,8 +164,9 @@ async def notify_photo(db: AsyncSession, action: str, photo_id: str, session_id:
 
 
 async def notify_session(db: AsyncSession, action: str, session_id: str, device_id: str) -> None:
-    topics = [device_topic(device_id), session_topic(session_id)]
-    await notify(db, topics, "sessions", action, {"id": session_id, "device_id": device_id})
+    # Sent apart, so people with an album's link never learn whose it is, nor its owner's topic any album IDs
+    await notify(db, [session_topic(session_id)], "sessions", action, {"id": session_id})
+    await notify(db, [device_topic(device_id)], "sessions", action, {})
 
 
 async def remove_session(db: AsyncSession, session_id: str, device_id: str) -> None:

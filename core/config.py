@@ -64,6 +64,7 @@ class Settings(BaseSettings):
     EVERSVOZ_GOOGLE_CREDENTIALS_BASE64: str = ""  # Google text-to-speech service account JSON, base64; empty disables audio
 
     # everspass
+    EVERSPASS_CLERK_JWKS_URL: str = ""            # EversPass's own Clerk app → API Keys; empty refuses every login
     EVERSPASS_R2_BUCKET_NAME: str = ""        # Photos and videos, kept apart from resumes; uses the R2 keys above
     EVERSPASS_R2_PUBLIC_URL: str = ""         # That bucket's public URL
     EVERSPASS_FREE_TIER_QUOTA_BYTES: int = 1_073_741_824  # Storage per device, 1 GB

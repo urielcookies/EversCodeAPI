@@ -1,7 +1,7 @@
 """
 EversPass API. Same paths and response shapes as the old Flask routes.
 
-There is no login check, as before: anyone who knows an ID can use it.
+auth.py says who may do what. Anyone who knows an album's ID can view it.
 """
 
 import logging
@@ -11,11 +11,12 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, File, Request, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
-from sqlalchemy import exists, func, or_, select, update
+from sqlalchemy import and_, exists, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from apps.everspass import services
+from apps.everspass import auth, services
+from apps.everspass.auth import ACCOUNT_PREFIX, Access, Caller, get_caller
 from apps.everspass.models import Photo, PhotoSession, utcnow
 from core import storage
 from core.config import settings
@@ -30,8 +31,6 @@ SESSION_HOURS = 24
 ROLES = ("viewer", "editor", "owner")
 MAX_PAGE_SIZE = 500
 MAX_TEXT_LENGTH = 200
-# Accounts are identified by their Clerk user ID, guests by a random ID kept in their browser
-ACCOUNT_PREFIX = "user_"
 
 
 def _error(message: str, status: int) -> JSONResponse:
@@ -50,17 +49,28 @@ def _iso(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def _session_dict(session: PhotoSession) -> dict:
+def _forbidden() -> JSONResponse:
+    return _error("You don't have access to do that.", 403)
+
+
+def _session_dict(session: PhotoSession, caller: Caller) -> dict:
+    access = caller.proven_access(session)
+    is_old = auth.is_old(session)
     return {
         "id": session.id,
         "created": _iso(session.created_at),
         "updated": _iso(session.updated_at),
-        "device_id": session.device_id,
+        "device_id": session.device_id if is_old or access == Access.SELF else None,
         "name": session.name,
         # The format the website already receives
         "expires_at": _iso(session.expires_at).replace("T", " "),
         "total_photos": session.total_photos,
         "total_photos_bytes": session.total_photos_bytes,
+        # Empty for an old album that was opened without a key: its link says what it allows
+        "access": None if is_old and access == Access.VIEWER else min(access, Access.OWNER).name,
+        "is_mine": access == Access.SELF,
+        "editor_key": session.editor_key if is_old or access >= Access.EDITOR else None,
+        "owner_key": session.owner_key if is_old or access >= Access.OWNER else None,
     }
 
 
@@ -89,9 +99,9 @@ def _photo_dict(photo: Photo) -> dict:
 
 
 @router.post("/create-session")
-async def create_session(request: Request, db: AsyncSession = Depends(get_db)):
+async def create_session(request: Request, caller: Caller = Depends(get_caller), db: AsyncSession = Depends(get_db)):
     data = await _json_body(request)
-    device_id = data.get("device_id")
+    device_id = caller.owner_id or (data.get("device_id") if auth.ACCEPT_OLD_ACCESS else None)
     name = data.get("name")
 
     if not device_id or not name:
@@ -99,25 +109,41 @@ async def create_session(request: Request, db: AsyncSession = Depends(get_db)):
     if not all(isinstance(value, str) and len(value) <= MAX_TEXT_LENGTH for value in (device_id, name)):
         return _error("device_id and name must be text of at most 200 characters", 400)
 
-    session = PhotoSession(device_id=device_id, name=name, expires_at=utcnow() + timedelta(hours=SESSION_HOURS))
+    session = PhotoSession(
+        device_id=device_id,
+        name=name,
+        expires_at=utcnow() + timedelta(hours=SESSION_HOURS),
+        is_protected=caller.owner_id is not None,
+    )
     db.add(session)
     await db.flush()
     await services.notify_session(db, "create", session.id, device_id)
     await db.commit()
 
-    record = _session_dict(session)
+    record = _session_dict(session, caller)
     record.pop("total_photos")
     return record
 
 
 @router.get("/load-session")
-async def load_session(deviceId: str = "", page: int = 1, per_page: int = 10, db: AsyncSession = Depends(get_db)):
-    if not deviceId:
+async def load_session(
+    deviceId: str = "",
+    page: int = 1,
+    per_page: int = 10,
+    caller: Caller = Depends(get_caller),
+    db: AsyncSession = Depends(get_db),
+):
+    owned = []
+    if caller.owner_id:
+        owned.append(PhotoSession.device_id == caller.owner_id)
+    if deviceId and auth.ACCEPT_OLD_ACCESS:
+        owned.append(and_(PhotoSession.device_id == deviceId, PhotoSession.is_protected.is_(False)))
+    if not owned:
         return _error("The 'deviceId' query parameter is required.", 400)
 
     page = max(page, 1)
     per_page = min(max(per_page, 1), MAX_PAGE_SIZE)
-    active = (PhotoSession.device_id == deviceId, PhotoSession.expires_at > utcnow())
+    active = (or_(*owned), PhotoSession.expires_at > utcnow())
 
     total = await db.scalar(select(func.count()).select_from(PhotoSession).where(*active))
     rows = await db.execute(
@@ -130,24 +156,35 @@ async def load_session(deviceId: str = "", page: int = 1, per_page: int = 10, db
         "per_page": per_page,
         "total_pages": math.ceil(total / per_page),
         "total_items": total,
-        "items": [_session_dict(session) for session in rows.scalars()],
+        "items": [_session_dict(session, caller) for session in rows.scalars()],
     }
 
 
 @router.post("/move-sessions")
-async def move_sessions(request: Request, db: AsyncSession = Depends(get_db)):
+async def move_sessions(request: Request, caller: Caller = Depends(get_caller), db: AsyncSession = Depends(get_db)):
     """Give a guest's sessions to the account they logged in to. Safe to repeat."""
     data = await _json_body(request)
-    guest_id = data.get("from_device_id")
-    account_id = data.get("to_device_id")
+    old_id = data.get("from_device_id") if auth.ACCEPT_OLD_ACCESS else None
+    account_id = caller.account_id or (data.get("to_device_id") if auth.ACCEPT_OLD_ACCESS else None)
 
-    if not all(isinstance(value, str) and 0 < len(value) <= MAX_TEXT_LENGTH for value in (guest_id, account_id)):
-        return _error("from_device_id and to_device_id are required", 400)
-    if guest_id.startswith(ACCOUNT_PREFIX) or not account_id.startswith(ACCOUNT_PREFIX):
+    if not all(
+        value is None or (isinstance(value, str) and 0 < len(value) <= MAX_TEXT_LENGTH) for value in (old_id, account_id)
+    ):
+        return _error("from_device_id and to_device_id must be text", 400)
+    if not account_id or not (caller.guest_id or old_id):
+        return _error("A guest and an account are required", 400)
+    if (old_id or "").startswith(ACCOUNT_PREFIX) or not account_id.startswith(ACCOUNT_PREFIX):
         return _error("Sessions can only move from a guest to an account", 400)
 
+    # A proven guest's key only counts for someone who is logged in
+    sources = [PhotoSession.device_id == caller.guest_id] if caller.guest_id and caller.account_id else []
+    if old_id:
+        sources.append(and_(PhotoSession.device_id == old_id, PhotoSession.is_protected.is_(False)))
+    if not sources:
+        return _error("Unauthorized", 401)
+
     moved = (await db.scalars(
-        update(PhotoSession).where(PhotoSession.device_id == guest_id, PhotoSession.expires_at > utcnow())
+        update(PhotoSession).where(or_(*sources), PhotoSession.expires_at > utcnow())
         .values(device_id=account_id)
         .returning(PhotoSession.id)
     )).all()
@@ -158,10 +195,12 @@ async def move_sessions(request: Request, db: AsyncSession = Depends(get_db)):
 
 
 @router.delete("/delete-session/{session_id}")
-async def delete_session(session_id: str, db: AsyncSession = Depends(get_db)):
+async def delete_session(session_id: str, caller: Caller = Depends(get_caller), db: AsyncSession = Depends(get_db)):
     session = await db.get(PhotoSession, session_id)
     if not session:
         return _error("Session not found.", 404)
+    if not caller.can(Access.SELF, session):
+        return _forbidden()
 
     await services.remove_session(db, session.id, session.device_id)
     return {"message": f"Session with ID '{session_id}' deleted successfully (associated photos automatically removed)."}
@@ -169,16 +208,18 @@ async def delete_session(session_id: str, db: AsyncSession = Depends(get_db)):
 
 @router.get("/check-deviceid-exists/{device_id}")
 async def check_device_id_exists(device_id: str, db: AsyncSession = Depends(get_db)):
-    found = await db.scalar(select(exists().where(PhotoSession.device_id == device_id)))
+    found = auth.ACCEPT_OLD_ACCESS and await db.scalar(
+        select(exists().where(PhotoSession.device_id == device_id, PhotoSession.is_protected.is_(False)))
+    )
     return {"exists": found, "device_id": device_id}
 
 
 @router.get("/find-session/{session_id}")
-async def find_session(session_id: str, db: AsyncSession = Depends(get_db)):
+async def find_session(session_id: str, caller: Caller = Depends(get_caller), db: AsyncSession = Depends(get_db)):
     session = await db.get(PhotoSession, session_id)
     if not session:
         return {"exists": False, "session_id": session_id}
-    return {"exists": True, "record": _session_dict(session)}
+    return {"exists": True, "record": _session_dict(session, caller)}
 
 
 @router.get("/check-photosession-exists/{session_id}")
@@ -214,7 +255,7 @@ async def get_session_photos(session_id: str, page: int = 1, perPage: int = 50, 
         "items": [_photo_dict(photo) for photo in photos],
         "sessionSize": sum(photo.size for photo in photos),
         "totalDeviceSessionsSize": int(device_total),
-        "deviceId": session.device_id,
+        "deviceId": session.device_id if auth.is_old(session) else None,
     }
 
 
@@ -222,6 +263,7 @@ async def get_session_photos(session_id: str, page: int = 1, perPage: int = 50, 
 async def upload_photos(
     session_id: str,
     image: list[UploadFile] = File(default=[]),
+    caller: Caller = Depends(get_caller),
     db: AsyncSession = Depends(get_db),
 ):
     files = [file for file in image if file.filename]
@@ -231,6 +273,8 @@ async def upload_photos(
     session = await db.get(PhotoSession, session_id)
     if not session:
         return _error("Could not verify storage quota: session not found", 500)
+    if not caller.can(Access.EDITOR, session):
+        return _forbidden()
     device_id = session.device_id
 
     quota = settings.EVERSPASS_FREE_TIER_QUOTA_BYTES
@@ -339,12 +383,15 @@ async def upload_photos(
 
 
 @router.delete("/delete-photo/{photo_id}")
-async def delete_photo(photo_id: str, db: AsyncSession = Depends(get_db)):
+async def delete_photo(photo_id: str, caller: Caller = Depends(get_caller), db: AsyncSession = Depends(get_db)):
     photo = await db.get(Photo, photo_id)
     if not photo:
         return _error("Photo not found.", 404)
 
     session = await db.get(PhotoSession, photo.session_id)
+    if not caller.can(Access.EDITOR, session):
+        return _forbidden()
+
     await storage.delete_files(settings.EVERSPASS_R2_BUCKET_NAME, services.photo_keys(photo))
     await db.delete(photo)
     await db.execute(
@@ -386,7 +433,9 @@ async def toggle_like(photo_id: str, request: Request, db: AsyncSession = Depend
 
 
 @router.post("/get-or-create-short-code")
-async def get_or_create_short_code(request: Request, db: AsyncSession = Depends(get_db)):
+async def get_or_create_short_code(
+    request: Request, caller: Caller = Depends(get_caller), db: AsyncSession = Depends(get_db)
+):
     data = await _json_body(request)
     session_id = data.get("session_id")
     role = str(data.get("role_id") or "").lower()
@@ -396,6 +445,12 @@ async def get_or_create_short_code(request: Request, db: AsyncSession = Depends(
         return _error("session_id, role_id, and full_url are required", 400)
     if role not in ROLES:
         return _error("role_id must be viewer, editor, or owner", 400)
+
+    session = await db.get(PhotoSession, str(session_id))
+    if not session:
+        return _error("Session not found.", 404)
+    if not caller.can(Access[role.upper()], session):
+        return _forbidden()
 
     code_column = getattr(PhotoSession, f"short_code_{role}")
     # Only fills an empty code, so two requests at once end up with the same one

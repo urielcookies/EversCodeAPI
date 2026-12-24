@@ -2,11 +2,16 @@ import secrets
 import string
 from datetime import datetime, timezone
 
-from sqlalchemy import BigInteger, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import (
+    BigInteger, Boolean, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, false, text,
+)
 
 from core.database import Base
 
 ID_ALPHABET = string.ascii_lowercase + string.digits
+
+
+NEW_KEY = text("replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '')")
 
 
 def new_id() -> str:
@@ -35,6 +40,11 @@ class PhotoSession(Base):
     full_url_viewer = Column(Text)
     full_url_editor = Column(Text)
     full_url_owner = Column(Text)
+    # Shared links carry one of these. Viewing only takes the ID
+    editor_key = Column(String, nullable=False, server_default=NEW_KEY)
+    owner_key = Column(String, nullable=False, server_default=NEW_KEY)
+    # False for albums made before the keys existed
+    is_protected = Column(Boolean, nullable=False, default=False, server_default=false())
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
 
