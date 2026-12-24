@@ -6,6 +6,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# ffmpeg makes the poster frame for EversPass videos
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+
 # Install dependencies first (layer cache-friendly)
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt

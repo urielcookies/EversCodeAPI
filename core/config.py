@@ -63,6 +63,10 @@ class Settings(BaseSettings):
     EVERSVOZ_CLERK_SECRET_KEY: str = ""           # EversVoz's own Clerk app → API Keys; needed to delete accounts and import users
     EVERSVOZ_GOOGLE_CREDENTIALS_BASE64: str = ""  # Google text-to-speech service account JSON, base64; empty disables audio
 
+    # everspass
+    EVERSPASS_R2_BUCKET_NAME: str = ""        # Photos and videos, kept apart from resumes; uses the R2 keys above
+    EVERSPASS_R2_PUBLIC_URL: str = ""         # That bucket's public URL
+
     class Config:
         env_file = ".env"
         env_file_encoding = "utf-8"
