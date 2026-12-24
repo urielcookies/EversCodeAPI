@@ -11,6 +11,7 @@ from core.config import settings
 from core.database import get_db
 from apps.ever_apply.models import Job, JobMatch, MatchStatus, User
 from apps.ever_apply.schemas import JobMatchRead, MarkExportedRequest, MatchStatusUpdate
+from apps.ever_apply.services.blocked_companies import blocked_keys, company_key
 from apps.ever_apply.services.clerk import get_current_clerk_user
 from apps.ever_apply.services.ats_resume import _r2_client
 
@@ -44,7 +45,13 @@ async def list_matches(
             Job.posted_at.desc(),
         )
     )
-    return result.scalars().all()
+    matches = result.scalars().all()
+    if status != MatchStatus.NEW:
+        return matches
+
+    # Only New hides blocked companies — jobs the user already acted on stay put
+    blocked = blocked_keys(user.preferences)
+    return [m for m in matches if company_key(m.job.company) not in blocked]
 
 
 # PUT /matches/{match_id}/status

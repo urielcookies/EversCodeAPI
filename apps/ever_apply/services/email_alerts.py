@@ -17,6 +17,7 @@ from sqlalchemy.orm import selectinload
 
 from core.config import settings
 from apps.ever_apply.models import JobMatch, MatchStatus, User
+from apps.ever_apply.services.blocked_companies import blocked_keys, company_key
 
 logger = logging.getLogger("ever_apply.email_alerts")
 
@@ -166,7 +167,11 @@ async def send_match_alerts(db: AsyncSession, user: User) -> int:
         .order_by(JobMatch.score.desc())
     )
     prefs = user.preferences or {}
-    matches = [m for m in result.scalars().all() if _passes_dashboard_filters(m, prefs)]
+    blocked = blocked_keys(prefs)
+    matches = [
+        m for m in result.scalars().all()
+        if _passes_dashboard_filters(m, prefs) and company_key(m.job.company) not in blocked
+    ]
     if not matches:
         return 0
 

@@ -74,6 +74,9 @@ class UserPreferenceRead(BaseModel):
     locations: Optional[list[LocationPreference]] = None
     remote_anywhere: Optional[bool] = None
     search_mode: SearchMode = SearchMode.BROAD
+    # Read-only here — changed one at a time through /users/blocked-companies, so a save
+    # from an old tab can't overwrite the list
+    blocked_companies: list[str] = []
 
     # DEPRECATED mirror of work_type. A browser still running the pre-rename frontend
     # reads `remote_type`; without this it would see nothing, fall back to its "remote"
@@ -118,6 +121,14 @@ class UserPreferencesUpdate(BaseModel):
     locations: Optional[list[LocationPreference]] = Field(default=None, max_length=MAX_LOCATIONS)
     remote_anywhere: Optional[bool] = None
     search_mode: Optional[SearchMode] = None
+
+
+class BlockCompanyRequest(BaseModel):
+    company: str = Field(min_length=1, max_length=200)
+
+
+class BlockedCompaniesRead(BaseModel):
+    blocked_companies: list[str]
 
 
 class UserRead(BaseModel):

@@ -8,7 +8,8 @@ from datetime import datetime
 from core.config import settings
 from core.database import get_db
 from apps.ever_apply.models import JobMatch, User
-from apps.ever_apply.schemas import UserRead, UserPreferenceRead, UserPreferencesUpdate, ParsedDataUpdate, UserUpdate, WorkType
+from apps.ever_apply.schemas import BlockCompanyRequest, BlockedCompaniesRead, UserRead, UserPreferenceRead, UserPreferencesUpdate, ParsedDataUpdate, UserUpdate, WorkType
+from apps.ever_apply.services.blocked_companies import company_key
 from apps.ever_apply.services.clerk import get_current_clerk_user
 from apps.ever_apply.services.resume import upload_resume, delete_resume, extract_text, parse_resume
 from apps.ever_apply.services.ats_resume import _r2_client
@@ -103,6 +104,55 @@ async def update_preferences(
     await db.commit()
     await db.refresh(user)
     return UserPreferenceRead(**user.preferences)
+
+
+async def _user_for_update(db: AsyncSession, clerk_user: dict) -> User:
+    """The user's row, locked so two quick blocks can't overwrite each other."""
+    result = await db.execute(
+        select(User).where(User.clerk_user_id == clerk_user["sub"]).with_for_update()
+    )
+    user = result.scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    return user
+
+
+# POST /users/blocked-companies
+# Block one company — its jobs leave New and are dropped from future fetches
+@router.post("/blocked-companies", response_model=BlockedCompaniesRead)
+async def block_company(
+    body: BlockCompanyRequest,
+    db: AsyncSession = Depends(get_db),
+    clerk_user: dict = Depends(get_current_clerk_user),
+):
+    key = company_key(body.company)
+    if not key:
+        raise HTTPException(status_code=422, detail="Enter a company name")
+
+    user = await _user_for_update(db, clerk_user)
+    prefs = user.preferences or {}
+    blocked = prefs.get("blocked_companies") or []
+    if key not in {company_key(name) for name in blocked}:
+        blocked = [*blocked, body.company.strip()]
+        user.preferences = {**prefs, "blocked_companies": blocked}
+    await db.commit()
+    return {"blocked_companies": blocked}
+
+
+# DELETE /users/blocked-companies?company=Acme
+@router.delete("/blocked-companies", response_model=BlockedCompaniesRead)
+async def unblock_company(
+    company: str,
+    db: AsyncSession = Depends(get_db),
+    clerk_user: dict = Depends(get_current_clerk_user),
+):
+    user = await _user_for_update(db, clerk_user)
+    prefs = user.preferences or {}
+    key = company_key(company)
+    blocked = [name for name in prefs.get("blocked_companies") or [] if company_key(name) != key]
+    user.preferences = {**prefs, "blocked_companies": blocked}
+    await db.commit()
+    return {"blocked_companies": blocked}
 
 
 # PATCH /users/me

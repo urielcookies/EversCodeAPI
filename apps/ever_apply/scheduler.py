@@ -126,6 +126,7 @@ async def fetch_and_score():
     from core.database import AsyncSessionLocal
     from sqlalchemy import select, and_
     from apps.ever_apply.models import Job, JobMatch, User
+    from apps.ever_apply.services.blocked_companies import blocked_keys, company_key
     from apps.ever_apply.services.scraper import fetch_all_jobs
     from apps.ever_apply.services.scoring import build_resume_context, detected_work_type, score_match
     from apps.ever_apply.services.preferences import allows, build_search_plans, plan_max_rows, search_terms
@@ -187,6 +188,14 @@ async def fetch_and_score():
                         )
                         jobs += [(job_data, plan["allowed"]) for job_data in fetched]
                 total_jobs += len(jobs)
+
+                # The actors can't leave a company out, so blocked ones are paid for and
+                # dropped here. The count shows whether that cost is worth chasing
+                blocked = blocked_keys(prefs)
+                if blocked:
+                    kept = [item for item in jobs if company_key(item[0].get("company")) not in blocked]
+                    logger.info(f"fetch_and_score: dropped {len(jobs) - len(kept)} of {len(jobs)} jobs from blocked companies for user {user.id}")
+                    jobs = kept
 
                 for job_data, allowed in jobs:
                     if not job_data.get("source_url"):
