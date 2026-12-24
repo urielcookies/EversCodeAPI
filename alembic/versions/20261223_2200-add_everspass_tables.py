@@ -1,7 +1,7 @@
 """add everspass sessions and photos
 
 Revision ID: c4a9f1e27d38
-Revises: e2d7a4c81b53
+Revises: a7c3e91f4d28
 Create Date: 2026-12-23 22:00:00.000000+00:00
 
 """
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = 'c4a9f1e27d38'
-down_revision: Union[str, None] = 'e2d7a4c81b53'
+down_revision: Union[str, None] = 'a7c3e91f4d28'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
