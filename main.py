@@ -18,6 +18,9 @@ from apps.app_one.routes import router as app_one_router
 from apps.blog_demo.routes import router as blog_demo_router
 from apps.ever_apply.routes import router as ever_apply_router
 from apps.ever_apply.scheduler import scheduler
+from apps.everspass.cleanup import scheduler as everspass_scheduler
+from apps.everspass.routes import router as everspass_router
+from apps.everspass.services import CHANNEL as EVERSPASS_CHANNEL
 from apps.eversvoz.routes import router as eversvoz_router
 from apps.portfolio.routes import router as portfolio_router
 from apps.rg_construction.routes import router as rg_construction_router
@@ -25,6 +28,7 @@ from apps.rg_construction.routes import router as rg_construction_router
 from apps.app_one.admin import ItemAdmin
 from apps.blog_demo.admin import CategoryAdmin, PostAdmin
 from apps.ever_apply.admin import UserAdmin, JobAdmin, JobMatchAdmin
+from apps.everspass.admin import EversPassPhotoAdmin, EversPassSessionAdmin
 from apps.eversvoz.admin import EversVozArchivedUserAdmin, EversVozUsageAdmin
 from apps.portfolio.admin import ContactSubmissionAdmin
 from apps.rg_construction.admin import QuoteRequestAdmin
@@ -37,6 +41,8 @@ async def lifespan(app: FastAPI):
     # Start listening on each app's PostgreSQL channel
     # app_one does not use realtime — only blog_demo listens
     await realtime.listen("blog_updates")
+    await realtime.listen(EVERSPASS_CHANNEL)
+    everspass_scheduler.start()
     if settings.EVER_APPLY_SCHEDULER_ENABLED:
         scheduler.start()
 
@@ -44,6 +50,8 @@ async def lifespan(app: FastAPI):
 
     # --- Shutdown ---
     await realtime.unlisten("blog_updates")
+    await realtime.unlisten(EVERSPASS_CHANNEL)
+    everspass_scheduler.shutdown()
     if settings.EVER_APPLY_SCHEDULER_ENABLED:
         scheduler.shutdown()
     await engine.dispose()
@@ -68,6 +76,7 @@ app.add_middleware(
 app.include_router(app_one_router, prefix="/app-one", tags=["app_one"])
 app.include_router(blog_demo_router, prefix="/blog-demo", tags=["blog_demo"], dependencies=[Depends(verify_api_key)])
 app.include_router(ever_apply_router, prefix="/ever-apply", tags=["ever_apply"])
+app.include_router(everspass_router, prefix="/everspass", tags=["everspass"])
 app.include_router(eversvoz_router, prefix="/eversvoz", tags=["eversvoz"])
 app.include_router(portfolio_router, prefix="/portfolio", tags=["portfolio"])
 app.include_router(rg_construction_router, prefix="/rg-construction", tags=["rg_construction"])
@@ -86,6 +95,10 @@ admin.add_view(PostAdmin)
 admin.add_view(UserAdmin)
 admin.add_view(JobAdmin)
 admin.add_view(JobMatchAdmin)
+
+# everspass
+admin.add_view(EversPassSessionAdmin)
+admin.add_view(EversPassPhotoAdmin)
 
 # eversvoz
 admin.add_view(EversVozUsageAdmin)

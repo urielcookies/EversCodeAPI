@@ -24,3 +24,6 @@ reportlab==4.4.1              # ATS resume PDF generation
 
 # eversvoz
 google-cloud-texttospeech==2.38.0  # Pronunciation audio
+
+# everspass
+Pillow==13.0.0  # Photo thumbnails

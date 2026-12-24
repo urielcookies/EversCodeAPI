@@ -66,6 +66,7 @@ class Settings(BaseSettings):
     # everspass
     EVERSPASS_R2_BUCKET_NAME: str = ""        # Photos and videos, kept apart from resumes; uses the R2 keys above
     EVERSPASS_R2_PUBLIC_URL: str = ""         # That bucket's public URL
+    EVERSPASS_FREE_TIER_QUOTA_BYTES: int = 1_073_741_824  # Storage per device, 1 GB
 
     class Config:
         env_file = ".env"
