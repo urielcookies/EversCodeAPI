@@ -92,8 +92,8 @@ def _photo_dict(photo: Photo) -> dict:
         "session_id": photo.session_id,
         "originalFilename": photo.original_filename,
         "size": photo.size,
-        "width": None,
-        "height": None,
+        "width": photo.width,
+        "height": photo.height,
         "video_thumbnail_url": services.public_url(photo.poster_key) if photo.poster_key else None,
     }
 
@@ -315,12 +315,15 @@ async def upload_photos(
                 failed.append({"filename": filename, "error": "Unsupported file type"})
                 continue
 
-            keys = await services.store_media(file.file, filename, content_type, session_id)
+            keys, size_on_screen = await services.store_media(file.file, filename, content_type, session_id)
+            width, height = size_on_screen or (None, None)
             photo = Photo(
                 session_id=session_id,
                 original_filename=filename,
                 size=size,
                 media_type="video" if content_type.startswith("video/") else "photo",
+                width=width,
+                height=height,
                 **keys,
             )
             db.add(photo)

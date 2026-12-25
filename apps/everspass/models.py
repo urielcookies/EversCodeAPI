@@ -63,6 +63,9 @@ class Photo(Base):
     thumb_800_key = Column(String)
     thumb_1200_key = Column(String)
     poster_key = Column(String)
+    # As shown on screen. Empty for photos added before these existed, and for formats that can't be read
+    width = Column(Integer)
+    height = Column(Integer)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
 

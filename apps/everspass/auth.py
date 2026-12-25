@@ -24,7 +24,7 @@ logger = logging.getLogger("everspass.auth")
 
 # Albums made before the keys existed can still be used by anyone who knows an ID, so old links keep working.
 # Albums last 24 hours, so this can be turned off a day after the website starts sending keys.
-ACCEPT_OLD_ACCESS = True
+ACCEPT_OLD_ACCESS = False
 
 # Accounts are identified by their Clerk user ID, guests by the hash of their key
 ACCOUNT_PREFIX = "user_"

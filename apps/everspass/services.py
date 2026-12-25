@@ -24,6 +24,7 @@ CHANNEL = "everspass_updates"
 THUMB_SIZES = (420, 800, 1200)
 # Formats Pillow can resize. Others are shown as the original file
 THUMB_FORMATS = {"image/jpeg": "JPEG", "image/png": "PNG", "image/gif": "GIF", "image/webp": "WEBP"}
+ORIENTATION_TAG = 0x0112
 HEIC_BRANDS = {b"heic", b"heix", b"hevc", b"heim", b"heis", b"mif1", b"msf1"}
 
 
@@ -90,6 +91,18 @@ def _make_thumbnails(path: str, content_type: str, folder: str) -> dict[int, str
     return thumbnails
 
 
+def _measure(path: str) -> tuple[int, int] | None:
+    """Width and height as shown on screen. Phones often save photos sideways, with a note to turn them."""
+    try:
+        with Image.open(path) as image:
+            width, height = image.size
+            is_sideways = image.getexif().get(ORIENTATION_TAG, 1) >= 5
+    except Exception:
+        logger.warning("Could not measure a photo", exc_info=True)
+        return None
+    return (height, width) if is_sideways else (width, height)
+
+
 def _make_poster(path: str, folder: str) -> str | None:
     target = os.path.join(folder, "poster.jpg")
     try:
@@ -117,8 +130,10 @@ async def _upload(path: str, key: str, content_type: str) -> None:
     )
 
 
-async def store_media(source, filename: str, content_type: str, session_id: str) -> dict[str, str]:
-    """Upload a file with its thumbnails or poster. Returns the Photo key columns."""
+async def store_media(
+    source, filename: str, content_type: str, session_id: str
+) -> tuple[dict[str, str], tuple[int, int] | None]:
+    """Upload a file with its thumbnails or poster. Returns the Photo key columns, and the width and height."""
     prefix = "development/" if settings.ENV == "development" else ""
     # The random part keeps links unguessable
     base = f"{prefix}everspass/{session_id}/{secrets.token_urlsafe(18)}"
@@ -129,14 +144,17 @@ async def store_media(source, filename: str, content_type: str, session_id: str)
         path = os.path.join(folder, "original")
         await asyncio.to_thread(_save_to_disk, source, path)
 
+        size_on_screen = None
         files = [("file_key", path, f"{base}/{safe_name}", content_type)]
         if content_type in THUMB_FORMATS:
+            size_on_screen = await asyncio.to_thread(_measure, path)
             thumbnails = await asyncio.to_thread(_make_thumbnails, path, content_type, folder)
             for size, thumb_path in thumbnails.items():
                 files.append((f"thumb_{size}_key", thumb_path, f"{base}/{size}_{safe_name}", content_type))
         elif content_type.startswith("video/"):
             poster = await asyncio.to_thread(_make_poster, path, folder)
             if poster:
+                size_on_screen = await asyncio.to_thread(_measure, poster)
                 files.append(("poster_key", poster, f"{base}/poster.jpg", "image/jpeg"))
 
         keys: dict[str, str] = {}
@@ -148,7 +166,7 @@ async def store_media(source, filename: str, content_type: str, session_id: str)
         except Exception:
             await storage.delete_files(settings.EVERSPASS_R2_BUCKET_NAME, uploaded)
             raise
-    return keys
+    return keys, size_on_screen
 
 
 async def notify(db: AsyncSession, topics: list[str], collection: str, action: str, record: dict) -> None:
