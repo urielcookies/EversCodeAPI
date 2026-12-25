@@ -8,6 +8,7 @@ import asyncio
 from functools import lru_cache
 
 import boto3
+from botocore.config import Config
 
 from core.config import settings
 
@@ -23,6 +24,13 @@ def get_r2_client():
         aws_access_key_id=settings.R2_ACCESS_KEY_ID,
         aws_secret_access_key=settings.R2_SECRET_ACCESS_KEY,
         region_name="auto",  # Required by Cloudflare R2
+        # A connection left idle can die without a word, and the default waits a minute on it before trying another
+        config=Config(
+            connect_timeout=5,
+            read_timeout=15,
+            retries={"mode": "standard", "max_attempts": 4},
+            tcp_keepalive=True,
+        ),
     )
 
 
