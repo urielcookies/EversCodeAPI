@@ -6,6 +6,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from sqlalchemy import select
 
 from apps.everspass.models import PhotoSession, utcnow
+from apps.everspass.reports import forget_senders
 from apps.everspass.services import remove_session
 from core.database import AsyncSessionLocal
 
@@ -27,3 +28,4 @@ async def remove_expired_sessions() -> None:
 
 scheduler = AsyncIOScheduler()
 scheduler.add_job(remove_expired_sessions, "interval", minutes=5, id="everspass_cleanup")
+scheduler.add_job(forget_senders, "interval", hours=1, id="everspass_forget_senders")

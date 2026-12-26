@@ -70,3 +70,19 @@ class Photo(Base):
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
 
     __table_args__ = (UniqueConstraint("session_id", "original_filename", name="uq_everspass_photos_session_filename"),)
+
+
+class ProblemReport(Base):
+    __tablename__ = "everspass_problem_reports"
+
+    id = Column(String(15), primary_key=True, default=new_id)
+    kind = Column(String, nullable=False)
+    often = Column(String, nullable=False)
+    message = Column(Text, nullable=False)
+    # Only when someone wants an answer
+    email = Column(String, nullable=False, default="")
+    device = Column(Text, nullable=False, default="")
+    # For the daily limit, and emptied after a day
+    address_hash = Column(String)
+    browser_hash = Column(String)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, index=True)
