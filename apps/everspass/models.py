@@ -76,6 +76,8 @@ class ProblemReport(Base):
     __tablename__ = "everspass_problem_reports"
 
     id = Column(String(15), primary_key=True, default=new_id)
+    # Which part of the app
+    area = Column(String, nullable=False, default="video", server_default="video")
     kind = Column(String, nullable=False)
     often = Column(String, nullable=False)
     message = Column(Text, nullable=False)

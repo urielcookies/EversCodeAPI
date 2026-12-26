@@ -38,7 +38,7 @@ class EversPassReportAdmin(ModelView, model=ProblemReport):
     # Reports are a record of what people sent, so they can be read or deleted but not changed
     can_create = False
     can_edit = False
-    column_list = [ProblemReport.created_at, ProblemReport.kind, ProblemReport.often, ProblemReport.message, ProblemReport.email]
+    column_list = [ProblemReport.created_at, ProblemReport.area, ProblemReport.kind, ProblemReport.often, ProblemReport.message, ProblemReport.email]
     column_details_exclude_list = [ProblemReport.address_hash, ProblemReport.browser_hash]
     column_searchable_list = [ProblemReport.message, ProblemReport.email]
     column_default_sort = [(ProblemReport.created_at, True)]

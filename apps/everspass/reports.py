@@ -16,7 +16,7 @@ import httpx
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.everspass.models import ProblemReport, utcnow
@@ -38,7 +38,11 @@ REPORTS_PER_DAY = 300
 MIN_SECONDS = 6
 MIN_MESSAGE_LENGTH = 20
 MAX_LINKS = 1
+# Long enough to fix a problem
+KEPT_FOR = timedelta(days=90)
 LINK_PATTERN = re.compile(r"https?://|www\.|\[url|<a\s", re.IGNORECASE)
+
+AREAS = {"albums": "Albums", "photo": "Photo editor", "video": "Video editor", "other": "Somewhere else"}
 
 KINDS = {
     "add": "A clip or song can't be added",
@@ -47,18 +51,30 @@ KINDS = {
     "color": "The colors look wrong",
     "sound": "The sound is wrong",
     "closed": "The page closed or froze",
+    "load": "An album won't open",
+    "upload": "Photos won't upload",
+    "link": "A shared link doesn't work",
+    "save": "Photos or edits weren't saved",
+    "open": "A photo can't be opened",
+    "slow": "It's slow",
+    "login": "Logging in doesn't work",
+    "look": "Something looks wrong",
     "other": "Something else",
 }
 OFTEN = {"once": "Once", "sometimes": "Sometimes", "always": "Every time"}
 
 
 class ReportIn(BaseModel):
-    kind: Literal["add", "play", "export", "color", "sound", "closed", "other"]
+    # The app sent no area when only the video editor had this form
+    area: Literal["albums", "photo", "video", "other"] = "video"
+    kind: Literal[
+        "add", "play", "export", "color", "sound", "closed", "load", "upload", "link", "save", "open", "slow", "login", "look", "other"
+    ]
     often: Literal["once", "sometimes", "always"]
     message: str = Field(min_length=MIN_MESSAGE_LENGTH, max_length=2000)
     email: str = Field("", max_length=254)
-    # Browser, screen and kinds of clips. People see it before they send it
-    device: str = Field("", max_length=3000)
+    # Version, page, last steps, error and device. People see it before they send it
+    device: str = Field("", max_length=5000)
     # How long the form was open
     seconds: float = Field(ge=0)
     # Hidden from people, and bots fill it in
@@ -114,6 +130,7 @@ async def report_problem(
         return _error("limit", 429)
 
     report = ProblemReport(
+        area=body.area,
         kind=body.kind,
         often=body.often,
         message=body.message,
@@ -143,7 +160,7 @@ async def send_report(report: ProblemReport, is_last: bool = False) -> None:
     payload = {
         "from": settings.EVERSPASS_EMAIL_FROM,
         "to": [settings.EVERSPASS_REPORT_EMAIL],
-        "subject": f"EversPass problem: {KINDS[report.kind]}",
+        "subject": f"EversPass problem in {AREAS[report.area]}: {KINDS[report.kind]}",
         "html": build_email_html(report, is_last),
     }
     if report.email:
@@ -173,11 +190,11 @@ def build_email_html(report: ProblemReport, is_last: bool) -> str:
 <body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;background:#f4f5f3;color:#1c211d;margin:0;padding:20px">
 <div style="background:#fff;max-width:600px;margin:auto;border-radius:8px;border-top:6px solid #2f6b46;padding:28px;line-height:1.5">
 <h1 style="font-size:21px;margin:0 0 4px">{KINDS[report.kind]}</h1>
-<p style="margin:0 0 20px;color:#5c665e">Happens: {OFTEN[report.often].lower()}</p>
+<p style="margin:0 0 20px;color:#5c665e">{AREAS[report.area]}. Happens: {OFTEN[report.often].lower()}</p>
 {last}
 <p style="white-space:pre-wrap;margin:0 0 20px">{message}</p>
 <p style="margin:0 0 20px"><strong>Reply to:</strong> {reply}</p>
-<p style="margin:0 0 6px"><strong>Device</strong></p>
+<p style="margin:0 0 6px"><strong>Details</strong></p>
 <pre style="white-space:pre-wrap;background:#f4f5f3;padding:12px;border-radius:6px;font-size:13px;margin:0">{device}</pre>
 <p style="font-size:12px;color:#7a837c;margin:20px 0 0">Sent {sent_at}</p>
 </div>
@@ -185,9 +202,10 @@ def build_email_html(report: ProblemReport, is_last: bool) -> str:
 </html>"""
 
 
-async def forget_senders() -> None:
-    """Who sent a report only matters while the daily limits count it."""
+async def clean_reports() -> None:
+    """Deletes old reports. Who sent one only matters while the daily limits count it, so that goes after a day."""
     async with AsyncSessionLocal() as db:
+        await db.execute(delete(ProblemReport).where(ProblemReport.created_at < utcnow() - KEPT_FOR))
         await db.execute(
             update(ProblemReport)
             .where(ProblemReport.created_at < utcnow() - WINDOW, ProblemReport.address_hash.is_not(None))
