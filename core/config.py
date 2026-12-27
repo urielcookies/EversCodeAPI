@@ -67,7 +67,7 @@ class Settings(BaseSettings):
     EVERSPASS_CLERK_JWKS_URL: str = ""            # EversPass's own Clerk app → API Keys; empty refuses every login
     EVERSPASS_R2_BUCKET_NAME: str = ""        # Photos and videos, kept apart from resumes; uses the R2 keys above
     EVERSPASS_R2_PUBLIC_URL: str = ""         # That bucket's public URL
-    EVERSPASS_FREE_TIER_QUOTA_BYTES: int = 1_073_741_824  # Storage per device, 1 GB
+    EVERSPASS_FREE_TIER_QUOTA_BYTES: int = 3_221_225_472  # Storage per device, 3 GB
     EVERSPASS_REPORT_EMAIL: str = "everspass@everscode.com"  # Where problem reports go; empty disables the email
     EVERSPASS_EMAIL_FROM: str = "EversPass <reports@everscode.com>"  # Must be on a Resend-verified domain
 
