@@ -18,35 +18,20 @@ Production-ready FastAPI backend with async PostgreSQL, SQLAdmin, Server-Sent Ev
 
 ---
 
-## Local Setup (Virtual Environment)
+## Local Setup
+
+You only need Docker. Python and all packages are installed inside the container.
 
 ```bash
-# 1. Create the virtual environment
-python -m venv .venv
-
-# 2. Activate it
-# Mac / Linux
-source .venv/bin/activate
-# Windows
-.venv\Scripts\activate
-
-# 3. Install dependencies
-pip install -r requirements.txt
-
-# 4. Copy and fill in environment variables
+# 1. Copy and fill in environment variables
 cp .env.example .env
 # Edit .env with your DATABASE_URL, SECRET_KEY, ADMIN_USERNAME, ADMIN_PASSWORD, ENV
-```
 
-### Run the dev server
-
-```bash
-# Option A: Docker (starts FastAPI + PostgreSQL together)
+# 2. Start FastAPI + PostgreSQL (also applies pending migrations)
 docker compose up --build
-
-# Option B: Local uvicorn (requires a running PostgreSQL instance)
-uvicorn main:app --reload
 ```
+
+Add `-d` to run it in the background. Stop it with `docker compose stop`, which keeps the database.
 
 Visit:
 - API docs: http://localhost:8000/docs
