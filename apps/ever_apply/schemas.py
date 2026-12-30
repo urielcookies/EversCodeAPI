@@ -164,6 +164,8 @@ class JobRead(BaseModel):
     company_size: Optional[str] = None
     applicants: Optional[int] = None
     company_website: Optional[str] = None
+    ghost_reasons: Optional[list[str]] = None
+    suggest_block: bool = False
     model_config = {"from_attributes": True}
 
 
@@ -174,6 +176,7 @@ class JobMatchRead(BaseModel):
     status: MatchStatus
     ats_resume_url: Optional[str] = None
     exported_at: Optional[datetime] = None
+    not_ghost: bool = False
     job: JobRead
     model_config = {"from_attributes": True}
 

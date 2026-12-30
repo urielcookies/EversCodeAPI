@@ -71,6 +71,7 @@ async def cleanup_jobs(db: AsyncSession = Depends(get_db)):
 # Manually trigger a scrape + score run for all eligible users (per-user Apify call)
 @router.post("/fetch-jobs", dependencies=[Depends(verify_admin_key)])
 async def trigger_fetch(db: AsyncSession = Depends(get_db)):
+    from apps.ever_apply.services.ghost_jobs import check_job, record_posting
     from apps.ever_apply.services.scraper import fetch_all_jobs
     from apps.ever_apply.services.scoring import build_resume_context, detected_work_type, score_match
     from apps.ever_apply.services.preferences import allows, build_search_plans, plan_max_rows, search_terms
@@ -122,6 +123,8 @@ async def trigger_fetch(db: AsyncSession = Depends(get_db)):
         for job_data, allowed in jobs:
             if not job_data.get("source_url"):
                 continue
+
+            await record_posting(db, job_data)
 
             # Upsert job — skip if source_url already exists
             existing = await db.execute(
@@ -181,6 +184,7 @@ async def trigger_fetch(db: AsyncSession = Depends(get_db)):
                 if not allows(job.remote_type, allowed):
                     continue
 
+            await check_job(db, job)
             db.add(JobMatch(user_id=user.id, job_id=job.id, score=score, reason=reason))
             matched += 1
 
@@ -215,6 +219,7 @@ async def trigger_usage_report(db: AsyncSession = Depends(get_db)):
 # Score existing DB jobs against all users — no Apify call
 @router.post("/score-jobs", dependencies=[Depends(verify_admin_key)])
 async def trigger_score(db: AsyncSession = Depends(get_db)):
+    from apps.ever_apply.services.ghost_jobs import check_job
     from apps.ever_apply.services.scoring import build_resume_context, score_match
     from apps.ever_apply.services.preferences import existing_job_allowed
 
@@ -265,6 +270,7 @@ async def trigger_score(db: AsyncSession = Depends(get_db)):
             reason = result.get("reason", "")
             scored += 1
 
+            await check_job(db, job)
             db.add(JobMatch(user_id=user.id, job_id=job.id, score=score, reason=reason))
             matched += 1
 

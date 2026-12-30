@@ -90,6 +90,14 @@ async def cleanup_job():
     except Exception:
         logger.exception("cleanup_job failed")
 
+    # On its own, so a problem above doesn't keep the posting history growing
+    from apps.ever_apply.services.ghost_jobs import delete_old_postings
+    try:
+        async with AsyncSessionLocal() as db:
+            logger.info(f"cleanup_job: deleted {await delete_old_postings(db)} old postings")
+    except Exception:
+        logger.exception("cleanup_job: deleting old postings failed")
+
 
 async def usage_report_job():
     """Email the spend/balance report — a no-op until EVER_APPLY_REPORT_EMAIL is set."""
@@ -127,6 +135,7 @@ async def fetch_and_score():
     from sqlalchemy import select, and_
     from apps.ever_apply.models import Job, JobMatch, User
     from apps.ever_apply.services.blocked_companies import blocked_keys, company_key
+    from apps.ever_apply.services.ghost_jobs import check_job, record_posting
     from apps.ever_apply.services.scraper import fetch_all_jobs
     from apps.ever_apply.services.scoring import build_resume_context, detected_work_type, score_match
     from apps.ever_apply.services.preferences import allows, build_search_plans, plan_max_rows, search_terms
@@ -201,6 +210,8 @@ async def fetch_and_score():
                     if not job_data.get("source_url"):
                         continue
 
+                    await record_posting(db, job_data)
+
                     existing = await db.execute(
                         select(Job).where(Job.source_url == job_data["source_url"])
                     )
@@ -262,6 +273,7 @@ async def fetch_and_score():
                         if not allows(job.remote_type, allowed):
                             continue
 
+                    await check_job(db, job)
                     db.add(JobMatch(user_id=user.id, job_id=job.id, score=score, reason=reason))
                     matched += 1
 

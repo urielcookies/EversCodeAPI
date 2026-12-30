@@ -9,7 +9,7 @@ from sqlalchemy.orm import selectinload
 
 from core.config import settings
 from core.database import get_db
-from apps.ever_apply.models import Job, JobMatch, MatchStatus, User
+from apps.ever_apply.models import Job, JobMatch, JobPosting, MatchStatus, User
 from apps.ever_apply.schemas import JobMatchRead, MarkExportedRequest, MatchStatusUpdate
 from apps.ever_apply.services.blocked_companies import blocked_keys, company_key
 from apps.ever_apply.services.clerk import get_current_clerk_user
@@ -82,6 +82,35 @@ async def update_match_status(
         raise HTTPException(status_code=404, detail="Match not found.")
 
     match.status = body.status
+    await db.commit()
+    await db.refresh(match)
+    return match
+
+
+# PUT /matches/{match_id}/not-ghost
+# The user says a flagged job is real: it goes back to New and stops counting against its company
+@router.put("/{match_id}/not-ghost", response_model=JobMatchRead)
+async def mark_not_ghost(
+    match_id: str,
+    db: AsyncSession = Depends(get_db),
+    clerk_user: dict = Depends(get_current_clerk_user),
+):
+    result = await db.execute(
+        select(JobMatch)
+        .join(User, JobMatch.user_id == User.id)
+        .where(JobMatch.id == match_id, User.clerk_user_id == clerk_user["sub"])
+        .options(selectinload(JobMatch.job))
+    )
+    match = result.scalar_one_or_none()
+    if not match:
+        raise HTTPException(status_code=404, detail="Match not found.")
+
+    match.not_ghost = True
+    # They've just looked at it, so the next alert shouldn't announce it as new
+    match.emailed_at = match.emailed_at or datetime.utcnow()
+    await db.execute(
+        update(JobPosting).where(JobPosting.source_url == match.job.source_url).values(not_ghost=True)
+    )
     await db.commit()
     await db.refresh(match)
     return match

@@ -1,6 +1,6 @@
 import enum
 import uuid
-from sqlalchemy import Column, String, Float, ForeignKey, DateTime, Text, Enum, Boolean, Integer
+from sqlalchemy import Column, String, Float, ForeignKey, DateTime, Text, Enum, Boolean, Integer, Index, false
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import relationship
 from datetime import datetime
@@ -92,6 +92,10 @@ class Job(Base):
     source = Column(String, nullable=False)
     source_url = Column(String, unique=True, nullable=False)
     raw_json = Column(JSONB, nullable=True)
+    # Why this looks like a ghost job. None = not checked yet, [] = checked and fine
+    ghost_reasons = Column(JSONB(none_as_null=True), nullable=True)
+    # The company's postings look bad enough to offer blocking it
+    suggest_block = Column(Boolean, nullable=False, default=False, server_default=false())
     created_at = Column(DateTime, default=datetime.utcnow)
     matches = relationship("JobMatch", back_populates="job")
 
@@ -130,6 +134,23 @@ class Job(Base):
             return None
         return url if url.startswith(("http://", "https://")) else f"https://{url}"
 
+class JobPosting(Base):
+    """Every posting ever scraped, kept for 6 months after its job is deleted so reposts
+    can be recognised. No link to Job on purpose: it has to outlive it."""
+    __tablename__ = "everapply_job_postings"
+    __table_args__ = (Index("ix_everapply_job_postings_company_title", "company_key", "title_key"),)
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    company_key = Column(String, nullable=False)
+    title_key = Column(String, nullable=False)
+    source = Column(String, nullable=False)
+    source_url = Column(String, unique=True, nullable=False)
+    posted_at = Column(DateTime, nullable=False)
+    ghost_reasons = Column(JSONB(none_as_null=True), nullable=True)
+    # Someone said the flag was wrong, so it no longer counts against the company
+    not_ghost = Column(Boolean, nullable=False, default=False, server_default=false())
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
 class JobMatch(Base):
     __tablename__ = "everapply_jobmatches"
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -145,6 +166,8 @@ class JobMatch(Base):
     # Set when the match is downloaded in an Automated tab export, so the agent's list never
     # repeats a job unless the user chooses to re-export it
     exported_at = Column(DateTime, nullable=True)
+    # The user said this flagged job is real, so it shows in New like any other
+    not_ghost = Column(Boolean, nullable=False, default=False, server_default=false())
     created_at = Column(DateTime, default=datetime.utcnow)
     user = relationship("User", back_populates="matches")
     job = relationship("Job", back_populates="matches")

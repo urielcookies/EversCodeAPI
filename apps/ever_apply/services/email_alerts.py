@@ -170,7 +170,9 @@ async def send_match_alerts(db: AsyncSession, user: User) -> int:
     blocked = blocked_keys(prefs)
     matches = [
         m for m in result.scalars().all()
-        if _passes_dashboard_filters(m, prefs) and company_key(m.job.company) not in blocked
+        if _passes_dashboard_filters(m, prefs)
+        and company_key(m.job.company) not in blocked
+        and (m.not_ghost or not m.job.ghost_reasons)
     ]
     if not matches:
         return 0
