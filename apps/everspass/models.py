@@ -66,6 +66,8 @@ class Photo(Base):
     # As shown on screen. Empty for photos added before these existed, and for formats that can't be read
     width = Column(Integer)
     height = Column(Integer)
+    # When the owner pinned it to the cover, or empty
+    pinned_at = Column(DateTime(timezone=True))
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
 

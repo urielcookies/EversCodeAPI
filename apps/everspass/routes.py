@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, File, Request, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
-from sqlalchemy import and_, exists, func, or_, select, update
+from sqlalchemy import Select, and_, exists, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,6 +31,7 @@ SESSION_HOURS = 24
 ROLES = ("viewer", "editor", "owner")
 MAX_PAGE_SIZE = 500
 MAX_TEXT_LENGTH = 200
+MAX_PINNED = 3
 
 
 def _error(message: str, status: int) -> JSONResponse:
@@ -235,6 +236,14 @@ async def check_photos_for_session(session_id: str, db: AsyncSession = Depends(g
     return {"exists": found, "session_id": session_id}
 
 
+def _pinned_photos(session_id: str) -> Select:
+    """The first one pinned goes first."""
+    return (
+        select(Photo).where(Photo.session_id == session_id, Photo.pinned_at.is_not(None))
+        .order_by(Photo.pinned_at, Photo.id)
+    )
+
+
 @router.get("/photosession/{session_id}/photos")
 async def get_session_photos(session_id: str, page: int = 1, perPage: int = 50, db: AsyncSession = Depends(get_db)):
     session = await db.get(PhotoSession, session_id)
@@ -254,12 +263,15 @@ async def get_session_photos(session_id: str, page: int = 1, perPage: int = 50, 
         .offset((page - 1) * per_page).limit(per_page)
     )
     photos = rows.scalars().all()
+    pinned = await db.scalars(_pinned_photos(session_id))
     return {
         "page": page,
         "perPage": per_page,
         "totalPages": math.ceil(total / per_page),
         "totalItems": total,
         "items": [_photo_dict(photo) for photo in photos],
+        # On every page, since they can be older than the photos on it
+        "pinned": [_photo_dict(photo) for photo in pinned],
         "sessionSize": sum(photo.size for photo in photos),
         "totalDeviceSessionsSize": int(device_total),
         "storageLimit": _storage_limit(session.device_id),
@@ -441,6 +453,39 @@ async def toggle_like(photo_id: str, request: Request, db: AsyncSession = Depend
         "photo_id": photo_id,
         "new_likes_count": row.likes,
     }
+
+
+@router.post("/toggle-pin/{photo_id}")
+async def toggle_pin(
+    photo_id: str, request: Request, caller: Caller = Depends(get_caller), db: AsyncSession = Depends(get_db)
+):
+    action = (await _json_body(request)).get("action")
+    if action not in ("pin", "unpin"):
+        return _error("Action must be 'pin' or 'unpin'.", 400)
+
+    photo = await db.get(Photo, photo_id)
+    if not photo:
+        return _error("Photo not found.", 404)
+    # Locked, so two pins at once can't go over the limit
+    session = await db.get(PhotoSession, photo.session_id, with_for_update=True)
+    if not caller.can(Access.OWNER, session):
+        return _forbidden()
+
+    pinned = (await db.scalars(_pinned_photos(session.id))).all()
+    is_pinned = photo_id in [other.id for other in pinned]
+    if action == "pin" and not is_pinned:
+        if len(pinned) >= MAX_PINNED:
+            return _error(f"Only {MAX_PINNED} photos can be pinned.", 409)
+        photo.pinned_at = utcnow()
+    elif action == "unpin":
+        photo.pinned_at = None
+
+    # The website loads an album's cover again when this changes
+    session.updated_at = utcnow()
+    await services.notify_photo(db, "update", photo.id, session.id, photo.original_filename)
+    await services.notify_session(db, "update", session.id, session.device_id)
+    await db.commit()
+    return {"photo_id": photo_id, "pinned": action == "pin"}
 
 
 @router.post("/get-or-create-short-code")
