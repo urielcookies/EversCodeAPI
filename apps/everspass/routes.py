@@ -32,6 +32,7 @@ ROLES = ("viewer", "editor", "owner")
 MAX_PAGE_SIZE = 500
 MAX_TEXT_LENGTH = 200
 MAX_PINNED = 3
+LANGUAGES = ("en", "es")
 
 
 def _error(message: str, status: int) -> JSONResponse:
@@ -117,9 +118,11 @@ async def create_session(request: Request, caller: Caller = Depends(get_caller),
     if not all(isinstance(value, str) and len(value) <= MAX_TEXT_LENGTH for value in (device_id, name)):
         return _error("device_id and name must be text of at most 200 characters", 400)
 
+    language = data.get("language")
     session = PhotoSession(
         device_id=device_id,
         name=name,
+        language=language if language in LANGUAGES else None,
         expires_at=utcnow() + timedelta(hours=SESSION_HOURS),
         is_protected=caller.owner_id is not None,
     )
@@ -200,6 +203,28 @@ async def move_sessions(request: Request, caller: Caller = Depends(get_caller), 
         await services.notify_session(db, "update", session_id, account_id)
     await db.commit()
     return {"moved": len(moved)}
+
+
+@router.post("/photosession/{session_id}/keep")
+async def keep_session(session_id: str, caller: Caller = Depends(get_caller), db: AsyncSession = Depends(get_db)):
+    """Gives an album another 24 hours from now. Only for the account that it belongs to."""
+    session = await db.get(PhotoSession, session_id)
+    if not session:
+        return _error("Session not found.", 404)
+    if not caller.account_id or session.device_id != caller.account_id:
+        return _forbidden()
+
+    # Checked again here, because the cleanup may be deleting it right now
+    expires_at = await db.scalar(
+        update(PhotoSession).where(PhotoSession.id == session_id, PhotoSession.expires_at > utcnow())
+        .values(expires_at=func.greatest(PhotoSession.expires_at, utcnow() + timedelta(hours=SESSION_HOURS)))
+        .returning(PhotoSession.expires_at)
+    )
+    if not expires_at:
+        return _error("Session not found.", 404)
+    await services.notify_session(db, "update", session_id, caller.account_id)
+    await db.commit()
+    return {"expires_at": _iso(expires_at).replace("T", " ")}
 
 
 @router.delete("/delete-session/{session_id}")

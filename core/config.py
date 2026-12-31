@@ -71,6 +71,9 @@ class Settings(BaseSettings):
     EVERSPASS_ACCOUNT_QUOTA_BYTES: int = 5_368_709_120  # Storage of each account, 5 GB
     EVERSPASS_REPORT_EMAIL: str = "everspass@everscode.com"  # Where problem reports go; empty disables the email
     EVERSPASS_EMAIL_FROM: str = "EversPass <reports@everscode.com>"  # Must be on a Resend-verified domain
+    EVERSPASS_ALBUM_EMAIL_FROM: str = "EversPass <albums@everscode.com>"  # For emails to album owners, also on that domain
+    EVERSPASS_CLERK_SECRET_KEY: str = ""      # EversPass's own Clerk app → API Keys; empty disables emails to album owners
+    EVERSPASS_SITE_URL: str = "https://everspass.com"  # For the links in those emails
 
     class Config:
         env_file = ".env"

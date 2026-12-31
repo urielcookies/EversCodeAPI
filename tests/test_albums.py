@@ -1,14 +1,17 @@
 """
-Storage limits and pinned photos.
+Storage limits, pinned photos, and albums that are about to be deleted.
 
 Needs an empty PostgreSQL database whose name has "test" in it, after `alembic upgrade head`:
     DATABASE_URL=postgresql+asyncpg://.../everspass_test python -m unittest tests.test_albums
 
-Logins and the photo storage are stand-ins, so nothing is uploaded.
+Logins, the photo storage and the email service are stand-ins, so nothing is uploaded or sent.
 """
 
 import asyncio
+import json
 import unittest
+from datetime import timedelta
+from functools import partial
 from unittest.mock import patch
 
 import httpx
@@ -17,8 +20,8 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from apps.everspass import auth, services
-from apps.everspass.models import PhotoSession
+from apps.everspass import auth, cleanup, reminders, services
+from apps.everspass.models import PhotoSession, utcnow
 from core import storage
 from core.config import settings
 from core.database import get_db
@@ -30,6 +33,7 @@ if "test" not in (make_url(settings.DATABASE_URL).database or ""):
 GB = 1024 ** 3
 PHOTO = b"\xff\xd8\xff" + b"0" * 97
 ALICE = {"Authorization": "Bearer user_alice"}
+BOB = {"Authorization": "Bearer user_bob"}
 GUEST = {"X-Guest-Key": "g" * 40}
 
 engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
@@ -56,6 +60,10 @@ class AlbumTest(unittest.IsolatedAsyncioTestCase):
             (auth, "_get_account_id", account),
             (services, "store_media", store),
             (storage, "delete_files", delete_files),
+            (cleanup, "AsyncSessionLocal", Session),
+            (reminders, "AsyncSessionLocal", Session),
+            (settings, "RESEND_API_KEY", "made-up"),
+            (settings, "EVERSPASS_CLERK_SECRET_KEY", "made-up"),
             (settings, "EVERSPASS_FREE_TIER_QUOTA_BYTES", 3 * GB),
             (settings, "EVERSPASS_ACCOUNT_QUOTA_BYTES", 5 * GB),
         ):
@@ -71,8 +79,40 @@ class AlbumTest(unittest.IsolatedAsyncioTestCase):
         self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://api.test/everspass")
         self.addAsyncCleanup(self.client.aclose)
 
-    async def make_album(self, headers: dict[str, str]) -> dict:
-        return (await self.client.post("/create-session", json={"name": "Party"}, headers=headers)).json()
+        # From here on, everything that the server asks other services comes here
+        self.emails: list[dict] = []
+        self.email_status = 200
+        change = patch.object(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(self.answer)))
+        change.start()
+        self.addCleanup(change.stop)
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.clerk.com":
+            account_id = request.url.path.split("/")[-1]
+            if account_id == "user_deleted":
+                return httpx.Response(404)
+            addresses = [{"id": "old", "email_address": "old@example.test"}, {"id": "main", "email_address": f"{account_id}@example.test"}]
+            return httpx.Response(200, json={"primary_email_address_id": "main", "email_addresses": addresses})
+        self.assertEqual(request.url.host, "api.resend.com")
+        if self.email_status == 200:
+            self.emails.append({**json.loads(request.content), "key": request.headers["Idempotency-Key"]})
+        return httpx.Response(self.email_status, json={})
+
+    async def end_in(self, album: dict, minutes: float) -> None:
+        async with Session() as db:
+            ends = utcnow() + timedelta(minutes=minutes)
+            await db.execute(update(PhotoSession).where(PhotoSession.id == album["id"]).values(expires_at=ends))
+            await db.commit()
+
+    async def get_album(self, album: dict) -> PhotoSession | None:
+        async with Session() as db:
+            return await db.get(PhotoSession, album["id"])
+
+    async def keep(self, album: dict, headers: dict[str, str] = ALICE) -> httpx.Response:
+        return await self.client.post(f"/photosession/{album['id']}/keep", headers=headers)
+
+    async def make_album(self, headers: dict[str, str], **details: str) -> dict:
+        return (await self.client.post("/create-session", json={"name": "Party", **details}, headers=headers)).json()
 
     async def fill(self, album: dict, size: int) -> None:
         async with Session() as db:
@@ -179,3 +219,123 @@ class AlbumTest(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(after, before)
         await self.client.delete(f"/delete-photo/{photo_id}", headers=ALICE)
         self.assertEqual(await self.get_pinned(album), [])
+
+    async def test_an_account_gets_one_email_in_the_last_half_hour(self):
+        album = await self.make_album(ALICE)
+        await self.end_in(album, 31)
+        await reminders.remind_owners()
+        self.assertEqual(self.emails, [])
+
+        await self.end_in(album, 29)
+        before = (await self.get_album(album)).updated_at
+        # Two servers at the same time, like during a restart, and then the next run
+        await asyncio.gather(reminders.remind_owners(), reminders.remind_owners())
+        await reminders.remind_owners()
+        self.assertEqual([email["to"] for email in self.emails], [["user_alice@example.test"]])
+        self.assertIn(f"/albums/photos/{album['id']}", self.emails[0]["html"])
+        self.assertEqual((await self.get_album(album)).updated_at, before)
+
+    async def test_guests_and_albums_that_ended_get_no_email(self):
+        await self.end_in(await self.make_album(GUEST), 10)
+        await self.end_in(await self.make_album(ALICE), -1)
+        await self.end_in(await self.make_album({"Authorization": "Bearer user_deleted"}), 10)
+        await reminders.remind_owners()
+        self.assertEqual(self.emails, [])
+
+    async def test_no_email_goes_out_without_the_key(self):
+        album = await self.make_album(ALICE)
+        await self.end_in(album, 10)
+        with patch.object(settings, "EVERSPASS_CLERK_SECRET_KEY", ""):
+            await reminders.remind_owners()
+        self.assertEqual(self.emails, [])
+        self.assertIsNone((await self.get_album(album)).reminded_for)
+
+    async def test_a_failed_email_is_tried_again(self):
+        await self.end_in(await self.make_album(ALICE), 20)
+        self.email_status = 500
+        with self.assertLogs("everspass.reminders", "ERROR"):
+            await reminders.remind_owners()
+        self.email_status = 200
+        await reminders.remind_owners()
+        self.assertEqual(len(self.emails), 1)
+
+    async def test_the_email_is_in_the_albums_language_and_escapes_its_name(self):
+        await self.end_in(await self.make_album(ALICE, name="Ana & <b>Luis</b>\nBoda", language="es"), 20)
+        await self.end_in(await self.make_album(BOB, language="xx"), 20)
+        await reminders.remind_owners()
+        emails = {email["to"][0]: email for email in self.emails}
+        spanish = emails["user_alice@example.test"]
+        self.assertEqual(spanish["subject"], "Ana & <b>Luis</b> Boda está por borrarse")
+        self.assertIn("Ana &amp; &lt;b&gt;Luis&lt;/b&gt;", spanish["html"])
+        self.assertEqual(emails["user_bob@example.test"]["subject"], "Party is about to be deleted")
+
+    async def test_keeping_an_album_gives_24_hours_from_now_and_a_new_email_later(self):
+        album = await self.make_album(ALICE)
+        await self.end_in(album, 20)
+        await reminders.remind_owners()
+
+        response = await self.keep(album)
+        self.assertEqual(response.status_code, 200)
+        left = (await self.get_album(album)).expires_at - utcnow()
+        self.assertTrue(timedelta(hours=23, minutes=59) < left <= timedelta(hours=24))
+        await cleanup.remove_expired_sessions()
+        self.assertIsNotNone(await self.get_album(album))
+
+        await self.end_in(album, 25)
+        await reminders.remind_owners()
+        self.assertEqual(len({email["key"] for email in self.emails}), 2)
+
+    async def test_keeping_never_makes_an_album_shorter(self):
+        album = await self.make_album(ALICE)
+        await self.end_in(album, 72 * 60)
+        await self.keep(album)
+        self.assertGreater((await self.get_album(album)).expires_at, utcnow() + timedelta(hours=71))
+
+    async def test_only_the_account_it_belongs_to_can_keep_an_album(self):
+        album = await self.make_album(ALICE)
+        for headers in (BOB, GUEST, {}, {**GUEST, "X-Album-Key": album["editor_key"]}, {**GUEST, "X-Album-Key": album["owner_key"]}):
+            with self.subTest(headers=headers):
+                self.assertEqual((await self.keep(album, headers)).status_code, 403)
+        guests = await self.make_album(GUEST)
+        self.assertEqual((await self.keep(guests, GUEST)).status_code, 403)
+        self.assertEqual((await self.keep({"id": "nothing"})).status_code, 404)
+
+    async def test_an_album_that_ended_cannot_be_kept(self):
+        album = await self.make_album(ALICE)
+        await self.end_in(album, -1)
+        self.assertEqual((await self.keep(album)).status_code, 404)
+        await cleanup.remove_expired_sessions()
+        self.assertIsNone(await self.get_album(album))
+
+    async def test_the_cleanup_leaves_an_album_that_was_kept_while_it_was_running(self):
+        first, second = await self.make_album(ALICE), await self.make_album(ALICE)
+        await self.end_in(first, -2)
+        await self.end_in(second, -1)
+        removed = []
+
+        async def remove(db, session_id, device_id):
+            removed.append(session_id)
+            # The other album gets more time after the cleanup already listed both
+            await self.end_in(second if session_id == first["id"] else first, 60)
+            await db.commit()
+
+        with patch.object(cleanup, "remove_session", remove):
+            await cleanup.remove_expired_sessions()
+        self.assertEqual(len(removed), 1)
+
+    async def test_an_album_that_is_losing_its_files_cannot_be_kept(self):
+        album = await self.make_album(ALICE)
+        await self.add_photos(album, 1)
+        await self.end_in(album, 0.02)
+        await asyncio.sleep(1.3)
+        answers = []
+
+        async def delete_files(bucket, keys):
+            answers.append(asyncio.create_task(self.keep(album)))
+            await asyncio.sleep(0.3)
+            self.assertFalse(answers[0].done() and answers[0].result().status_code == 200)
+
+        with patch.object(storage, "delete_files", delete_files):
+            await cleanup.remove_expired_sessions()
+        self.assertEqual((await answers[0]).status_code, 404)
+        self.assertIsNone(await self.get_album(album))
