@@ -53,6 +53,13 @@ def _forbidden() -> JSONResponse:
     return _error("You don't have access to do that.", 403)
 
 
+def _storage_limit(owner_id: str) -> int:
+    """People with an account get more than guests."""
+    if owner_id.startswith(ACCOUNT_PREFIX):
+        return settings.EVERSPASS_ACCOUNT_QUOTA_BYTES
+    return settings.EVERSPASS_FREE_TIER_QUOTA_BYTES
+
+
 def _session_dict(session: PhotoSession, caller: Caller) -> dict:
     access = caller.proven_access(session)
     is_old = auth.is_old(session)
@@ -255,6 +262,7 @@ async def get_session_photos(session_id: str, page: int = 1, perPage: int = 50, 
         "items": [_photo_dict(photo) for photo in photos],
         "sessionSize": sum(photo.size for photo in photos),
         "totalDeviceSessionsSize": int(device_total),
+        "storageLimit": _storage_limit(session.device_id),
         "deviceId": session.device_id if auth.is_old(session) else None,
     }
 
@@ -277,7 +285,7 @@ async def upload_photos(
         return _forbidden()
     device_id = session.device_id
 
-    quota = settings.EVERSPASS_FREE_TIER_QUOTA_BYTES
+    quota = _storage_limit(device_id)
     used = int(await db.scalar(
         select(func.coalesce(func.sum(PhotoSession.total_photos_bytes), 0)).where(PhotoSession.device_id == device_id)
     ))
