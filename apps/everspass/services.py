@@ -8,6 +8,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 import tempfile
 
 from PIL import Image, ImageOps
@@ -27,6 +28,11 @@ THUMB_FORMATS = {"image/jpeg": "JPEG", "image/png": "PNG", "image/gif": "GIF", "
 ORIENTATION_TAG = 0x0112
 HEIC_BRANDS = {b"heic", b"heix", b"hevc", b"heim", b"heis", b"mif1", b"msf1"}
 
+RAW_TYPE = "image/x-raw"
+# Most RAW photos start like any TIFF file, so their name has to say it too
+RAW_STARTS = (b"II*\x00", b"MM\x00*", b"IIU\x00", b"IIRO", b"IIRS", b"MMOR", b"FUJIFILMCCD-RAW")
+RAW_NAMES = (".dng", ".cr2", ".nef", ".nrw", ".arw", ".sr2", ".raf", ".rw2", ".orf", ".pef", ".srw", ".3fr", ".iiq")
+
 
 def session_topic(session_id: str) -> str:
     return f"session:{session_id}"
@@ -36,7 +42,7 @@ def device_topic(device_id: str) -> str:
     return f"device:{device_id}"
 
 
-def sniff_type(head: bytes) -> str | None:
+def sniff_type(head: bytes, filename: str = "") -> str | None:
     """The accepted type of a file, read from its first bytes. Browsers often send none for HEIC."""
     if head.startswith(b"\xff\xd8\xff"):
         return "image/jpeg"
@@ -48,12 +54,16 @@ def sniff_type(head: bytes) -> str | None:
         return "image/webp"
     if head[:4] == b"RIFF" and head[8:12] == b"AVI ":
         return "video/x-msvideo"
+    if head.startswith(RAW_STARTS) and filename.lower().endswith(RAW_NAMES):
+        return RAW_TYPE
     if head.startswith(b"\x1a\x45\xdf\xa3"):
         return "video/webm"
     if head[4:8] == b"ftyp":
         brand = head[8:12]
         if brand in HEIC_BRANDS:
             return "image/heic"
+        if brand == b"crx ":
+            return RAW_TYPE
         if brand == b"qt  ":
             return "video/quicktime"
         if brand not in (b"avif", b"avis"):
@@ -101,6 +111,20 @@ def _measure(path: str) -> tuple[int, int] | None:
         logger.warning("Could not measure a photo", exc_info=True)
         return None
     return (height, width) if is_sideways else (width, height)
+
+
+def _make_raw_preview(path: str, folder: str) -> str | None:
+    """The picture the camera put inside a RAW photo, since browsers can't show the photo itself."""
+    target = os.path.join(folder, "preview.jpg")
+    try:
+        subprocess.run(
+            [sys.executable, "-m", "apps.everspass.raw_preview", path, target],
+            check=True, capture_output=True, timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        logger.warning("Could not read the preview of a RAW photo", exc_info=True)
+        return None
+    return target
 
 
 def _make_poster(path: str, folder: str) -> str | None:
@@ -151,6 +175,13 @@ async def store_media(
             thumbnails = await asyncio.to_thread(_make_thumbnails, path, content_type, folder)
             for size, thumb_path in thumbnails.items():
                 files.append((f"thumb_{size}_key", thumb_path, f"{base}/{size}_{safe_name}", content_type))
+        elif content_type == RAW_TYPE:
+            preview = await asyncio.to_thread(_make_raw_preview, path, folder)
+            if preview:
+                size_on_screen = await asyncio.to_thread(_measure, preview)
+                thumbnails = await asyncio.to_thread(_make_thumbnails, preview, "image/jpeg", folder)
+                for size, thumb_path in thumbnails.items():
+                    files.append((f"thumb_{size}_key", thumb_path, f"{base}/{size}_{safe_name}.jpg", "image/jpeg"))
         elif content_type.startswith("video/"):
             poster = await asyncio.to_thread(_make_poster, path, folder)
             if poster:

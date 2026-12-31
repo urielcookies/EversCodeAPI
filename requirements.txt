@@ -27,3 +27,4 @@ google-cloud-texttospeech==2.38.0  # Pronunciation audio
 
 # everspass
 Pillow==13.0.0  # Photo thumbnails
+rawpy==0.28.0  # Previews of RAW photos (brings numpy)

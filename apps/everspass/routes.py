@@ -355,7 +355,7 @@ async def upload_photos(
                 skipped.append({"filename": filename, "reason": "File already exists for this session.", "record_id": existing})
                 continue
 
-            content_type = services.sniff_type(await file.read(32))
+            content_type = services.sniff_type(await file.read(32), filename or "")
             if not content_type:
                 failed.append({"filename": filename, "error": "Unsupported file type"})
                 continue
