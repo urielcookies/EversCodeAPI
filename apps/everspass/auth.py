@@ -68,6 +68,8 @@ class Caller:
     account_id: str | None = None
     guest_id: str | None = None
     album_key: str | None = None
+    # Only an address that the account has confirmed
+    email: str | None = None
 
     @property
     def owner_id(self) -> str | None:
@@ -101,7 +103,8 @@ async def _find_key(kid: str | None) -> dict | None:
     return _keys.get(kid)
 
 
-async def _get_account_id(token: str) -> str:
+async def _get_account(token: str) -> tuple[str, str | None]:
+    """The account's ID, and its address when the login carries one (Clerk → Sessions → Customize session token)."""
     if not settings.EVERSPASS_CLERK_JWKS_URL:
         logger.error("EVERSPASS_CLERK_JWKS_URL is not set, so logins cannot be checked")
         raise HTTPException(503, "Logins cannot be checked right now.")
@@ -121,7 +124,9 @@ async def _get_account_id(token: str) -> str:
     account_id = payload["sub"]
     if not account_id.startswith(ACCOUNT_PREFIX):
         raise HTTPException(401, "Unauthorized")
-    return account_id
+    email = payload.get("email")
+    is_confirmed = payload.get("email_verified") in (True, "true")
+    return account_id, email if is_confirmed and isinstance(email, str) and "@" in email else None
 
 
 async def get_caller(
@@ -130,12 +135,12 @@ async def get_caller(
     x_album_key: str | None = Header(default=None),
 ) -> Caller:
     """A login or key that is sent but wrong is refused, never treated as nobody."""
-    account_id = None
+    account_id = email = None
     if authorization is not None:
         scheme, _, token = authorization.partition(" ")
         if scheme.lower() != "bearer" or not token:
             raise HTTPException(401, "Unauthorized")
-        account_id = await _get_account_id(token.strip())
+        account_id, email = await _get_account(token.strip())
 
     guest_id = None
     if x_guest_key is not None:
@@ -143,4 +148,4 @@ async def get_caller(
             raise HTTPException(401, "Unauthorized")
         guest_id = get_guest_id(x_guest_key)
 
-    return Caller(account_id, guest_id, x_album_key)
+    return Caller(account_id, guest_id, x_album_key, email)

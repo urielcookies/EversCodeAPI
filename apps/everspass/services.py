@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 from PIL import Image, ImageOps
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.everspass.models import Photo, PhotoSession
@@ -216,6 +216,17 @@ async def notify_session(db: AsyncSession, action: str, session_id: str, device_
     # Sent apart, so people with an album's link never learn whose it is, nor its owner's topic any album IDs
     await notify(db, [session_topic(session_id)], "sessions", action, {"id": session_id})
     await notify(db, [device_topic(device_id)], "sessions", action, {})
+
+
+async def remember_email(db: AsyncSession, account_id: str | None, email: str | None) -> None:
+    """Keeps an account's address with its albums, also when it changed since they were made."""
+    if not account_id or not email:
+        return
+    await db.execute(
+        update(PhotoSession).where(PhotoSession.device_id == account_id, PhotoSession.owner_email.is_distinct_from(email))
+        .values(owner_email=email, updated_at=PhotoSession.updated_at)
+    )
+    await db.commit()
 
 
 async def remove_session(db: AsyncSession, session_id: str, device_id: str) -> None:

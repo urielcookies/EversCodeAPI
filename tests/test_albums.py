@@ -12,7 +12,7 @@ import json
 import unittest
 from datetime import timedelta
 from functools import partial
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from sqlalchemy import text, update
@@ -47,8 +47,11 @@ async def use_test_db():
 
 class AlbumTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        async def account(token: str) -> str:
-            return token
+        self.names: dict[str, str] = {}
+
+        async def account(token: str) -> tuple[str, str | None]:
+            # Logins from before the address was added to them have none
+            return token, None if token == "user_old" else f"{self.names.get(token, token)}@example.test"
 
         async def store(source, filename, content_type, session_id):
             return {"file_key": f"{session_id}/{filename}"}, (10, 10)
@@ -57,13 +60,12 @@ class AlbumTest(unittest.IsolatedAsyncioTestCase):
             return None
 
         for target, name, value in (
-            (auth, "_get_account_id", account),
+            (auth, "_get_account", account),
             (services, "store_media", store),
             (storage, "delete_files", delete_files),
             (cleanup, "AsyncSessionLocal", Session),
             (reminders, "AsyncSessionLocal", Session),
             (settings, "RESEND_API_KEY", "made-up"),
-            (settings, "EVERSPASS_CLERK_SECRET_KEY", "made-up"),
             (settings, "EVERSPASS_FREE_TIER_QUOTA_BYTES", 3 * GB),
             (settings, "EVERSPASS_ACCOUNT_QUOTA_BYTES", 5 * GB),
         ):
@@ -87,12 +89,6 @@ class AlbumTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(change.stop)
 
     def answer(self, request: httpx.Request) -> httpx.Response:
-        if request.url.host == "api.clerk.com":
-            account_id = request.url.path.split("/")[-1]
-            if account_id == "user_deleted":
-                return httpx.Response(404)
-            addresses = [{"id": "old", "email_address": "old@example.test"}, {"id": "main", "email_address": f"{account_id}@example.test"}]
-            return httpx.Response(200, json={"primary_email_address_id": "main", "email_addresses": addresses})
         self.assertEqual(request.url.host, "api.resend.com")
         if self.email_status == 200:
             self.emails.append({**json.loads(request.content), "key": request.headers["Idempotency-Key"]})
@@ -238,14 +234,44 @@ class AlbumTest(unittest.IsolatedAsyncioTestCase):
     async def test_guests_and_albums_that_ended_get_no_email(self):
         await self.end_in(await self.make_album(GUEST), 10)
         await self.end_in(await self.make_album(ALICE), -1)
-        await self.end_in(await self.make_album({"Authorization": "Bearer user_deleted"}), 10)
+        await self.end_in(await self.make_album({"Authorization": "Bearer user_old"}), 10)
         await reminders.remind_owners()
         self.assertEqual(self.emails, [])
+
+    async def test_an_older_album_gets_its_address_when_its_owner_comes_back(self):
+        album = await self.make_album({"Authorization": "Bearer user_old"})
+        await self.end_in(album, 20)
+        await reminders.remind_owners()
+        self.assertEqual(self.emails, [])
+
+        before = (await self.get_album(album)).updated_at
+        with patch.object(auth, "_get_account", AsyncMock(return_value=("user_old", "new@example.test"))):
+            listed = (await self.client.get("/load-session", headers={"Authorization": "Bearer user_old"})).json()
+        self.assertNotIn("new@example.test", json.dumps(listed))
+        self.assertEqual((await self.get_album(album)).updated_at, before)
+        await reminders.remind_owners()
+        self.assertEqual([email["to"] for email in self.emails], [["new@example.test"]])
+
+    async def test_a_changed_address_is_used_and_nobody_else_gets_it(self):
+        album = await self.make_album(ALICE)
+        others = await self.make_album(BOB)
+        self.names["user_alice"] = "alice.new"
+        await self.client.get("/load-session", headers=ALICE)
+        self.assertEqual((await self.get_album(album)).owner_email, "alice.new@example.test")
+        self.assertEqual((await self.get_album(others)).owner_email, "user_bob@example.test")
+        for headers in (ALICE, BOB, GUEST, {}):
+            self.assertNotIn("@example.test", (await self.client.get(f"/find-session/{album['id']}", headers=headers)).text)
+
+    async def test_a_guests_album_gets_the_address_when_it_moves_to_an_account(self):
+        album = await self.make_album(GUEST)
+        self.assertIsNone((await self.get_album(album)).owner_email)
+        await self.client.post("/move-sessions", headers={**ALICE, **GUEST}, json={})
+        self.assertEqual((await self.get_album(album)).owner_email, "user_alice@example.test")
 
     async def test_no_email_goes_out_without_the_key(self):
         album = await self.make_album(ALICE)
         await self.end_in(album, 10)
-        with patch.object(settings, "EVERSPASS_CLERK_SECRET_KEY", ""):
+        with patch.object(settings, "RESEND_API_KEY", ""):
             await reminders.remind_owners()
         self.assertEqual(self.emails, [])
         self.assertIsNone((await self.get_album(album)).reminded_for)

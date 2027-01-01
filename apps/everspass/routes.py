@@ -125,6 +125,7 @@ async def create_session(request: Request, caller: Caller = Depends(get_caller),
         language=language if language in LANGUAGES else None,
         expires_at=utcnow() + timedelta(hours=SESSION_HOURS),
         is_protected=caller.owner_id is not None,
+        owner_email=caller.email,
     )
     db.add(session)
     await db.flush()
@@ -147,6 +148,7 @@ async def load_session(
     owned = []
     if caller.owner_id:
         owned.append(PhotoSession.device_id == caller.owner_id)
+    await services.remember_email(db, caller.account_id, caller.email)
     if deviceId and auth.ACCEPT_OLD_ACCESS:
         owned.append(and_(PhotoSession.device_id == deviceId, PhotoSession.is_protected.is_(False)))
     if not owned:
@@ -201,6 +203,7 @@ async def move_sessions(request: Request, caller: Caller = Depends(get_caller), 
     )).all()
     for session_id in moved:
         await services.notify_session(db, "update", session_id, account_id)
+    await services.remember_email(db, caller.account_id, caller.email)
     await db.commit()
     return {"moved": len(moved)}
 

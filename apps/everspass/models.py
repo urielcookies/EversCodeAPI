@@ -47,6 +47,8 @@ class PhotoSession(Base):
     is_protected = Column(Boolean, nullable=False, default=False, server_default=false())
     # Of the page it was made on, for emails. Empty for older albums
     language = Column(String(2))
+    # Of the account it belongs to, from its login, for the email before the end. Gone together with the album
+    owner_email = Column(String)
     # The end that its owner already got an email about
     reminded_for = Column(DateTime(timezone=True))
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)

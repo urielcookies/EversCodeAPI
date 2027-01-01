@@ -16,20 +16,19 @@ from core.database import AsyncSessionLocal
 logger = logging.getLogger("everspass.reminders")
 
 REMIND_BEFORE = timedelta(minutes=30)
-CLERK_API_URL = "https://api.clerk.com/v1"
 
 TEXTS = {
     "en": {
         "subject": "{name} is about to be deleted",
         "title": "{name} will be deleted in less than 30 minutes",
-        "body": "After that, all of its photos and videos are gone for good. If you still need them, you can keep the album for 24 more hours.",
+        "body": "After that, all of its photos and videos are gone for good. If you still need them, open the album and reset it to 24 hours.",
         "button": "Open the album",
         "why": "You get this email because the album is in your EversPass account.",
     },
     "es": {
         "subject": "{name} está por borrarse",
         "title": "{name} se borrará en menos de 30 minutos",
-        "body": "Después, todas sus fotos y videos se borran para siempre. Si todavía los necesitas, puedes conservar el álbum 24 horas más.",
+        "body": "Después, todas sus fotos y videos se borran para siempre. Si todavía los necesitas, abre el álbum y reinícialo a 24 horas.",
         "button": "Abrir el álbum",
         "why": "Recibes este correo porque el álbum está en tu cuenta de EversPass.",
     },
@@ -37,22 +36,7 @@ TEXTS = {
 
 
 def can_send() -> bool:
-    return bool(settings.RESEND_API_KEY and settings.EVERSPASS_CLERK_SECRET_KEY)
-
-
-async def find_email(client: httpx.AsyncClient, account_id: str) -> str | None:
-    """The account's main address. Asked for every time, so none are stored here."""
-    response = await client.get(
-        f"{CLERK_API_URL}/users/{account_id}",
-        headers={"Authorization": f"Bearer {settings.EVERSPASS_CLERK_SECRET_KEY}"},
-    )
-    # The account was deleted
-    if response.status_code == 404:
-        return None
-    response.raise_for_status()
-    user = response.json()
-    main_id = user.get("primary_email_address_id")
-    return next((item["email_address"] for item in user.get("email_addresses", []) if item["id"] == main_id), None)
+    return bool(settings.RESEND_API_KEY)
 
 
 def build_email(session: PhotoSession) -> dict[str, str]:
@@ -81,10 +65,6 @@ def build_email(session: PhotoSession) -> dict[str, str]:
 
 
 async def send_reminder(client: httpx.AsyncClient, session: PhotoSession) -> None:
-    email = await find_email(client, session.device_id)
-    if not email:
-        logger.info("No email address for the owner of album %s", session.id)
-        return
     response = await client.post(
         RESEND_URL,
         headers={
@@ -92,7 +72,7 @@ async def send_reminder(client: httpx.AsyncClient, session: PhotoSession) -> Non
             # When an answer gets lost and this is tried again, Resend doesn't send it twice
             "Idempotency-Key": f"everspass-{session.id}-{int(session.expires_at.timestamp())}",
         },
-        json={"from": settings.EVERSPASS_ALBUM_EMAIL_FROM, "to": [email], **build_email(session)},
+        json={"from": settings.EVERSPASS_ALBUM_EMAIL_FROM, "to": [session.owner_email], **build_email(session)},
     )
     response.raise_for_status()
 
@@ -104,6 +84,7 @@ async def remind_owners() -> None:
         now = utcnow()
         ending = (
             PhotoSession.device_id.startswith(ACCOUNT_PREFIX, autoescape=True),
+            PhotoSession.owner_email.is_not(None),
             PhotoSession.expires_at > now,
             PhotoSession.expires_at <= now + REMIND_BEFORE,
             # An album that was kept longer ends at another time, and gets a new email then
