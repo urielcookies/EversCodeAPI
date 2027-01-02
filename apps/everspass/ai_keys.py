@@ -1,8 +1,9 @@
 """
 The AI keys that people save in their account, one each. They are encrypted, and only the server can read them.
 
-The key for that is made from SECRET_KEY. When that one is too short to be safe, everything about AI answers
-"not available". When it changes, people have to paste their AI keys again.
+The key for that is made from R2_SECRET_ACCESS_KEY: Cloudflare made it, so it's long and random, and without it
+there are no photos either. When it's too short to be safe, everything about AI answers "not available". When it
+changes, people have to paste their AI keys again.
 """
 
 import logging
@@ -38,11 +39,11 @@ class SavedKey:
 
 
 def _get_cipher() -> AESGCM | None:
-    secret = settings.SECRET_KEY.encode()
+    secret = settings.R2_SECRET_ACCESS_KEY.encode()
     if len(secret) < MIN_SECRET_BYTES:
-        logger.error("SECRET_KEY is shorter than %s characters, so AI is off", MIN_SECRET_BYTES)
+        logger.error("R2_SECRET_ACCESS_KEY is shorter than %s characters, so AI is off", MIN_SECRET_BYTES)
         return None
-    # Its own label, so this key is good for nothing else that SECRET_KEY protects
+    # Its own label, so this key is good for nothing else that this secret protects
     return AESGCM(HKDF(SHA256(), length=32, salt=None, info=b"everspass-ai-keys").derive(secret))
 
 
@@ -84,7 +85,7 @@ async def load(db: AsyncSession, account_id: str) -> SavedKey | None:
     try:
         key = cipher.decrypt(nonce, encrypted, _owner(account_id, row.company)).decode()
     except (InvalidTag, ValueError):
-        logger.error("A saved AI key can't be read with the current SECRET_KEY")
+        logger.error("A saved AI key can't be read with the current R2_SECRET_ACCESS_KEY")
         return None
     return SavedKey(key, row.key_end, row.company, row.model)
 

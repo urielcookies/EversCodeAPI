@@ -138,7 +138,7 @@ class AiTest(unittest.IsolatedAsyncioTestCase):
             (ai, "RETRY_AFTER_SECONDS", 0),
             (ai, "_running", {}),
             (ai, "_started", {}),
-            (settings, "SECRET_KEY", SECRET),
+            (settings, "R2_SECRET_ACCESS_KEY", SECRET),
         ):
             change = patch.object(target, name, value)
             change.start()
@@ -213,7 +213,7 @@ class AiTest(unittest.IsolatedAsyncioTestCase):
     async def test_without_a_good_secret_only_ai_is_off(self):
         await self.save()
         for secret in ("", "short", "a" * 31):
-            with self.subTest(secret=secret), patch.object(settings, "SECRET_KEY", secret):
+            with self.subTest(secret=secret), patch.object(settings, "R2_SECRET_ACCESS_KEY", secret):
                 await self.assert_problem(await self.call("GET", "/ai-key"), 503, "not-available")
                 await self.assert_problem(await self.save(OTHER_KEY), 503, "not-available")
                 await self.assert_problem(await self.ask(), 503, "not-available")
@@ -222,7 +222,7 @@ class AiTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_another_secret_cannot_read_the_key_and_pasting_it_again_repairs_that(self):
         await self.save()
-        with patch.object(settings, "SECRET_KEY", OTHER_SECRET):
+        with patch.object(settings, "R2_SECRET_ACCESS_KEY", OTHER_SECRET):
             self.assertIsNone(await self.show())
             await self.assert_problem(await self.ask(), 404, "no-key")
             await self.save()
@@ -366,7 +366,7 @@ class AiTest(unittest.IsolatedAsyncioTestCase):
         await self.ask()
         await self.ask(messages=[{"role": "user", "content": [{"type": "image_url", "image_url": {"url": f"http://{PICTURE}"}}]}])
         await self.call("PUT", "/ai-key", json={"key": f"{KEY} {KEY}"})
-        with patch.object(settings, "SECRET_KEY", OTHER_SECRET):
+        with patch.object(settings, "R2_SECRET_ACCESS_KEY", OTHER_SECRET):
             await self.show()
         self.assertGreater(len(self.logs.lines), 20)
         stored = str([dict(row) for row in await self.rows()])
