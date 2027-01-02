@@ -39,6 +39,72 @@ def _is_eligible(user) -> bool:
     return user.created_at >= trial_cutoff
 
 
+# How long a job stays in Saved, and how long an applied job keeps its resume, contacts and scraped copy
+DECIDED_KEPT_FOR = timedelta(days=30)
+
+# What Job's properties read from raw_json, so an old applied job still shows its details
+RAW_KEYS_KEPT = ["companyEmployeesCount", "companyNumEmployees", "applicantsCount", "companyWebsite", "companyLinks"]
+
+
+async def clear_old_matches(db) -> tuple[int, int, list[str]]:
+    """Delete matches saved over 30 days ago, and trim ones applied to that long ago down to
+    the job itself. Returns how many of each, and the ATS resume files left to delete."""
+    from sqlalchemy import Text, and_, case, cast, delete, exists, func, select, update
+    from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+    from apps.ever_apply.models import ContactLookup, Job, JobMatch
+
+    cutoff = datetime.utcnow() - DECIDED_KEPT_FOR
+
+    saved = (await db.execute(
+        delete(JobMatch)
+        .where(JobMatch.status == "saved", JobMatch.status_changed_at < cutoff)
+        .returning(JobMatch.ats_resume_url)
+        .execution_options(synchronize_session=False)
+    )).scalars().all()
+
+    old_applied = and_(JobMatch.status == "applied", JobMatch.status_changed_at < cutoff)
+    # A resume or search made later gets its own 30 days
+    resumes = (await db.execute(
+        select(JobMatch.id, JobMatch.ats_resume_url).where(
+            old_applied,
+            JobMatch.ats_resume_url.isnot(None),
+            func.coalesce(JobMatch.ats_resume_generated_at, JobMatch.status_changed_at) < cutoff,
+        )
+    )).all()
+    await db.execute(
+        update(JobMatch)
+        .where(JobMatch.id.in_([match_id for match_id, _ in resumes]))
+        .values(ats_resume_url=None, ats_resume_generated_at=None)
+        .execution_options(synchronize_session=False)
+    )
+    await db.execute(
+        delete(ContactLookup)
+        .where(
+            ContactLookup.match_id.in_(select(JobMatch.id).where(old_applied)),
+            func.coalesce(ContactLookup.started_at, ContactLookup.created_at) < cutoff,
+        )
+        .execution_options(synchronize_session=False)
+    )
+
+    # Jobs are shared, so the scraped copy only goes once nobody has a newer match with it
+    jobs = (await db.execute(
+        select(Job).where(
+            exists().where(JobMatch.job_id == Job.id, old_applied),
+            ~exists().where(JobMatch.job_id == Job.id, ~old_applied),
+            # Only ones with something left to trim. Postgres can't subtract keys from a non-object
+            case(
+                (func.jsonb_typeof(Job.raw_json) == "object", Job.raw_json.op("-")(cast(RAW_KEYS_KEPT, ARRAY(Text)))),
+                else_=cast({}, JSONB),
+            ) != cast({}, JSONB),
+        )
+    )).scalars().all()
+    for job in jobs:
+        job.raw_json = {key: job.raw_json[key] for key in RAW_KEYS_KEPT if key in job.raw_json}
+
+    await db.commit()
+    return len(saved), len(jobs), [url for url in saved if url] + [url for _, url in resumes]
+
+
 async def cleanup_job():
     """Delete expired jobs that haven't been saved or applied, and clean up any ATS resume files from R2."""
     from core.database import AsyncSessionLocal
@@ -46,6 +112,19 @@ async def cleanup_job():
     from datetime import datetime
     from apps.ever_apply.models import Job, JobMatch
     from apps.ever_apply.services.ats_resume import delete_ats_resume
+
+    # First, so a job that just left Saved is deleted below in the same run
+    try:
+        async with AsyncSessionLocal() as db:
+            old_saved, trimmed, old_urls = await clear_old_matches(db)
+        for url in old_urls:
+            try:
+                await delete_ats_resume(url)
+            except Exception:
+                logger.warning(f"cleanup_job: failed to delete ATS resume from R2: {url}")
+        logger.info(f"cleanup_job: removed {old_saved} old saved matches, trimmed {trimmed} old applied jobs")
+    except Exception:
+        logger.exception("cleanup_job: clearing old saved and applied matches failed")
 
     try:
         async with AsyncSessionLocal() as db:
@@ -141,6 +220,7 @@ async def fetch_and_score():
     """Fetch new jobs from Indeed and score them — one Apify call per eligible user."""
     from core.database import AsyncSessionLocal
     from sqlalchemy import select, and_
+    from sqlalchemy.dialects.postgresql import insert
     from apps.ever_apply.models import Job, JobMatch, User
     from apps.ever_apply.services.blocked_companies import blocked_keys, company_key
     from apps.ever_apply.services.ghost_jobs import check_job, record_posting
@@ -282,8 +362,13 @@ async def fetch_and_score():
                             continue
 
                     await check_job(db, job)
-                    db.add(JobMatch(user_id=user.id, job_id=job.id, score=score, reason=reason))
-                    matched += 1
+                    # Another run may have matched this job meanwhile, and that one stands
+                    added = await db.execute(
+                        insert(JobMatch)
+                        .values(user_id=user.id, job_id=job.id, score=score, reason=reason)
+                        .on_conflict_do_nothing(constraint="uq_everapply_jobmatches_user_job")
+                    )
+                    matched += added.rowcount
 
             await db.commit()
             logger.info(f"fetch_and_score: done — {total_jobs} jobs fetched, {matched} new matches created")

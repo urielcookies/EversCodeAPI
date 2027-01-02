@@ -1,8 +1,8 @@
 import enum
 import uuid
-from sqlalchemy import Column, String, Float, ForeignKey, DateTime, Text, Enum, Boolean, Integer, Index, false
+from sqlalchemy import Column, String, Float, ForeignKey, DateTime, Text, Enum, Boolean, Integer, Index, UniqueConstraint, false
 from sqlalchemy.dialects.postgresql import UUID, JSONB
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import relationship, validates
 from datetime import datetime
 from core.database import Base
 
@@ -157,12 +157,15 @@ class JobPosting(Base):
 
 class JobMatch(Base):
     __tablename__ = "everapply_jobmatches"
+    __table_args__ = (UniqueConstraint("user_id", "job_id", name="uq_everapply_jobmatches_user_job"),)
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id = Column(UUID(as_uuid=True), ForeignKey("everapply_users.id"), nullable=False)
     job_id = Column(UUID(as_uuid=True), ForeignKey("everapply_jobs.id"), nullable=False)
     score = Column(Float, nullable=False)
     reason = Column(String, nullable=True)
     status = Column(Enum(MatchStatus), default=MatchStatus.NEW, nullable=False)
+    # Saved and Applied are cleaned up 30 days after this (see clear_old_matches in scheduler.py)
+    status_changed_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     ats_resume_url = Column(String, nullable=True)
     ats_resume_generated_at = Column(DateTime, nullable=True)
     # Set once this match goes out in an email alert, so it's never emailed twice
@@ -177,6 +180,12 @@ class JobMatch(Base):
     job = relationship("Job", back_populates="matches")
     # selectin so list and update responses can read contacts_status without a lazy load
     contact_lookup = relationship("ContactLookup", uselist=False, lazy="selectin", passive_deletes=True)
+
+    @validates("status")
+    def _stamp_status(self, _key, status):
+        if status != self.status:
+            self.status_changed_at = datetime.utcnow()
+        return status
 
     @property
     def contacts_status(self) -> str | None:
