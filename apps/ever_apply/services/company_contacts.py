@@ -377,14 +377,15 @@ async def find_contacts(company: str, domain: str, details: dict, linkedin_page:
     }
 
 
-def start_lookup(lookup_id: UUID, user_id: UUID, **search) -> None:
-    """Run a lookup after the request has answered."""
-    task = asyncio.create_task(_run_lookup(lookup_id, user_id, search))
+def start_lookup(lookup_id: UUID, user_id: UUID, nothing_found: str = "failed", **search) -> None:
+    """Run a lookup after the request has answered. `nothing_found` is the status it ends
+    with when the search worked but found nobody."""
+    task = asyncio.create_task(_run_lookup(lookup_id, user_id, nothing_found, search))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
 
 
-async def _run_lookup(lookup_id: UUID, user_id: UUID, search: dict) -> None:
+async def _run_lookup(lookup_id: UUID, user_id: UUID, nothing_found: str, search: dict) -> None:
     from core.database import AsyncSessionLocal
 
     async def save(**values) -> None:
@@ -408,7 +409,7 @@ async def _run_lookup(lookup_id: UUID, user_id: UUID, search: dict) -> None:
     if result["people"] or result["emails"] or result["phones"]:
         await save(status="done", message=None, result=result)
     else:
-        await save(status="failed", message="No contacts found. Check the company website and try again.")
+        await save(status=nothing_found, message="No contacts found. Check the company website and try again.")
 
 
 async def fail_if_stale(db: AsyncSession, lookup: ContactLookup) -> None:

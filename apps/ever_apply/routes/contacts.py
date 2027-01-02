@@ -99,6 +99,8 @@ def _read(lookup: ContactLookup, choices: list[dict] | None = None) -> dict:
         "message": lookup.message,
         "choices": choices or [],
         "result": lookup.result,
+        # What found nobody, so the app can ask for something different
+        "searched": (lookup.job_details or {}).get("searched") if lookup.status == "none" else None,
     }
 
 
@@ -203,11 +205,21 @@ async def start_match_lookup(
     if not domain:
         raise HTTPException(status_code=400, detail="Enter the company's own website, like acme.com.")
 
+    # "none" means the search worked and found nobody, so the same one would only cost a lookup
+    searched = details.get("searched") or {}
+    if (
+        lookup.status == "none"
+        and searched.get("website") == domain
+        and company_key(searched.get("company")) == company_key(body.company)
+    ):
+        raise HTTPException(status_code=400, detail="That search found nobody. Try a different website or company.")
+    details = {**details, "searched": {"company": body.company.strip(), "website": domain}}
+
     await take_contact_lookup(db, user)
     started = await db.execute(
         update(ContactLookup)
-        .where(ContactLookup.id == lookup.id, ContactLookup.status.in_(["choose", "failed"]))
-        .values(status="running", message="Starting", started_at=datetime.utcnow())
+        .where(ContactLookup.id == lookup.id, ContactLookup.status.in_(["choose", "failed", "none"]))
+        .values(status="running", message="Starting", started_at=datetime.utcnow(), job_details=details)
         .execution_options(synchronize_session=False)
     )
     if not started.rowcount:
@@ -221,6 +233,7 @@ async def start_match_lookup(
             lookup.id, user.id, company=body.company.strip(), domain=domain, details=details,
             linkedin_page=(job.raw_json or {}).get("companyLinkedinUrl") if same else None,
             named=_named_people(job, details),
+            nothing_found="none",
         )
     return _read(lookup)
 
