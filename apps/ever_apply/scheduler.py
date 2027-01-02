@@ -98,6 +98,14 @@ async def cleanup_job():
     except Exception:
         logger.exception("cleanup_job: deleting old postings failed")
 
+    # Dashboard contacts go with their match; these are Apply Kit ones a browser never collected
+    from apps.ever_apply.services.company_contacts import delete_uncollected_lookups
+    try:
+        async with AsyncSessionLocal() as db:
+            logger.info(f"cleanup_job: deleted {await delete_uncollected_lookups(db)} uncollected contact lookups")
+    except Exception:
+        logger.exception("cleanup_job: deleting uncollected contact lookups failed")
+
 
 async def usage_report_job():
     """Email the spend/balance report — a no-op until EVER_APPLY_REPORT_EMAIL is set."""

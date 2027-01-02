@@ -40,9 +40,13 @@ class User(Base):
     total_ats_resumes_generated = Column(Integer, default=0, nullable=False)
     custom_ats_count = Column(Integer, default=0, nullable=False)
     custom_ats_last_reset = Column(DateTime, nullable=True)
-    # Playground answers + feedback calls today, under one shared daily cap
+    # Every AI feature the user pressed today, under AI_DAILY_LIMIT (see services/usage_limits.py).
+    # custom_ats_count above is no longer used
     ai_tools_count = Column(Integer, default=0, server_default="0", nullable=False)
     ai_tools_last_reset = Column(DateTime, nullable=True)
+    # Company contact lookups today, under APIFY_DAILY_LIMIT
+    contact_lookups_count = Column(Integer, default=0, server_default="0", nullable=False)
+    contact_lookups_last_reset = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     matches = relationship("JobMatch", back_populates="user")
 
@@ -171,3 +175,28 @@ class JobMatch(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
     user = relationship("User", back_populates="matches")
     job = relationship("Job", back_populates="matches")
+    # selectin so list and update responses can read contacts_status without a lazy load
+    contact_lookup = relationship("ContactLookup", uselist=False, lazy="selectin", passive_deletes=True)
+
+    @property
+    def contacts_status(self) -> str | None:
+        return self.contact_lookup.status if self.contact_lookup else None
+
+
+class ContactLookup(Base):
+    """One search for people to contact at a company. A dashboard lookup belongs to its
+    match and is deleted with it. An Apply Kit lookup has no match and is only here while
+    it runs: the browser takes the result and deletes the row."""
+    __tablename__ = "everapply_contact_lookups"
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("everapply_users.id", ondelete="CASCADE"), nullable=False, index=True)
+    match_id = Column(UUID(as_uuid=True), ForeignKey("everapply_jobmatches.id", ondelete="CASCADE"), unique=True, nullable=True)
+    # "choose" (the user has to pick or fill in the company), "running", "done" or "failed"
+    status = Column(String, nullable=False)
+    # What it's doing now, or why it failed, in words the user sees
+    message = Column(String, nullable=True)
+    # What the AI read in the job post, kept so asking again costs nothing
+    job_details = Column(JSONB(none_as_null=True), nullable=True)
+    result = Column(JSONB(none_as_null=True), nullable=True)
+    started_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)

@@ -177,6 +177,7 @@ class JobMatchRead(BaseModel):
     ats_resume_url: Optional[str] = None
     exported_at: Optional[datetime] = None
     not_ghost: bool = False
+    contacts_status: Optional[str] = None
     job: JobRead
     model_config = {"from_attributes": True}
 

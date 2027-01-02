@@ -4,7 +4,7 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, case, update
+from sqlalchemy import select, case, update
 from sqlalchemy.orm import selectinload
 
 from core.config import settings
@@ -14,6 +14,7 @@ from apps.ever_apply.schemas import JobMatchRead, MarkExportedRequest, MatchStat
 from apps.ever_apply.services.blocked_companies import blocked_keys, company_key
 from apps.ever_apply.services.clerk import get_current_clerk_user
 from apps.ever_apply.services.ats_resume import _r2_client
+from apps.ever_apply.services.usage_limits import ai_usage, check_ai_limit, count_ai_use
 
 router = APIRouter()
 
@@ -149,7 +150,7 @@ async def mark_matches_exported(
 
 
 # GET /matches/ats-usage
-# Returns the user's daily match-based ATS resume usage
+# Returns the user's daily AI usage. Same as /resumes/targeted/usage, kept for the dashboard
 @router.get("/ats-usage")
 async def get_ats_usage(
     db: AsyncSession = Depends(get_db),
@@ -162,26 +163,7 @@ async def get_ats_usage(
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
 
-    if user.is_whitelisted:
-        daily_limit = settings.ATS_DAILY_LIMIT_WHITELISTED
-    elif user.is_paid:
-        daily_limit = settings.ATS_DAILY_LIMIT_PAID
-    else:
-        daily_limit = settings.ATS_DAILY_LIMIT_DEFAULT
-
-    today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
-    count_result = await db.execute(
-        select(func.count()).where(
-            JobMatch.user_id == user.id,
-            JobMatch.ats_resume_generated_at >= today_start,
-        )
-    )
-    used = count_result.scalar()
-    return {
-        "used": used,
-        "limit": daily_limit,
-        "remaining": max(0, daily_limit - used),
-    }
+    return ai_usage(user)
 
 
 # POST /matches/{match_id}/generate-ats-resume
@@ -215,25 +197,7 @@ async def generate_ats_resume(
     if match.ats_resume_url:
         return {"ats_resume_url": match.ats_resume_url}
 
-    # Daily limit check
-    if user.is_whitelisted:
-        daily_limit = settings.ATS_DAILY_LIMIT_WHITELISTED
-    elif user.is_paid:
-        daily_limit = settings.ATS_DAILY_LIMIT_PAID
-    else:
-        daily_limit = settings.ATS_DAILY_LIMIT_DEFAULT
-    today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
-    count_result = await db.execute(
-        select(func.count()).where(
-            JobMatch.user_id == user.id,
-            JobMatch.ats_resume_generated_at >= today_start,
-        )
-    )
-    if count_result.scalar() >= daily_limit:
-        raise HTTPException(
-            status_code=429,
-            detail=f"Daily ATS resume limit of {daily_limit} reached. Try again tomorrow.",
-        )
+    await check_ai_limit(db, user)
 
     if not match.job.description:
         raise HTTPException(status_code=400, detail="Job has no description to generate from.")
@@ -252,6 +216,7 @@ async def generate_ats_resume(
 
     match.ats_resume_url = ats_url
     match.ats_resume_generated_at = datetime.utcnow()
+    count_ai_use(user)
     user.total_ats_resumes_generated = (user.total_ats_resumes_generated or 0) + 1
     await db.commit()
 
