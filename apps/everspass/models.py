@@ -3,7 +3,7 @@ import string
 from datetime import datetime, timezone
 
 from sqlalchemy import (
-    BigInteger, Boolean, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, false, text,
+    BigInteger, Boolean, Column, DateTime, ForeignKey, Integer, LargeBinary, String, Text, UniqueConstraint, false, text,
 )
 
 from core.database import Base
@@ -96,3 +96,19 @@ class ProblemReport(Base):
     address_hash = Column(String)
     browser_hash = Column(String)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, index=True)
+
+
+class AiKey(Base):
+    """The key of an account for an AI company. Only ai_keys.py can read it."""
+
+    __tablename__ = "everspass_ai_keys"
+
+    # The Clerk user ID, so there is only one key each
+    account_id = Column(String, primary_key=True)
+    encrypted_key = Column(LargeBinary, nullable=False)
+    # The last 4 characters, to show which one it is
+    key_end = Column(String(4), nullable=False)
+    company = Column(String, nullable=False)
+    model = Column(String, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)

@@ -18,6 +18,7 @@ from apps.app_one.routes import router as app_one_router
 from apps.blog_demo.routes import router as blog_demo_router
 from apps.ever_apply.routes import router as ever_apply_router
 from apps.ever_apply.scheduler import scheduler
+from apps.everspass.ai import router as everspass_ai_router
 from apps.everspass.cleanup import scheduler as everspass_scheduler
 from apps.everspass.reports import router as everspass_reports_router
 from apps.everspass.routes import router as everspass_router
@@ -79,6 +80,7 @@ app.include_router(blog_demo_router, prefix="/blog-demo", tags=["blog_demo"], de
 app.include_router(ever_apply_router, prefix="/ever-apply", tags=["ever_apply"])
 app.include_router(everspass_router, prefix="/everspass", tags=["everspass"])
 app.include_router(everspass_reports_router, prefix="/everspass", tags=["everspass"])
+app.include_router(everspass_ai_router, prefix="/everspass", tags=["everspass"])
 app.include_router(eversvoz_router, prefix="/eversvoz", tags=["eversvoz"])
 app.include_router(portfolio_router, prefix="/portfolio", tags=["portfolio"])
 app.include_router(rg_construction_router, prefix="/rg-construction", tags=["rg_construction"])
