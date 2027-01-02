@@ -14,13 +14,11 @@ from decimal import Decimal
 from io import BytesIO
 from urllib.parse import unquote, urlparse
 from uuid import UUID
-from xml.sax.saxutils import escape, quoteattr
+from xml.sax.saxutils import escape, quoteattr, unescape
 
 from reportlab.lib import colors
-from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-from reportlab.lib.units import inch
-from reportlab.platypus import HRFlowable, KeepTogether, Paragraph, SimpleDocTemplate
+from reportlab.platypus import Flowable, Paragraph, SimpleDocTemplate, Spacer, Table
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -453,61 +451,150 @@ def _printable(text: str | None) -> str:
     return escape("".join(out))
 
 
+PDF_WIDTH = 420  # Narrower than letter, so the text is readable on a phone
+PDF_MIN_HEIGHT = 594
+PDF_MARGIN = 24
+GREEN, DARK, GRAY, FAINT, LINE = (colors.HexColor(c) for c in ("#2f7a3a", "#14201a", "#5c6b62", "#9aa69f", "#dbe5de"))
+LINK = "#2f7a3a"
+# Email labels worth trusting are green, the rest amber: (text, background)
+SURE, UNSURE = ("#236b2f", "#e3f3e6"), ("#8a5a00", "#fdf1d8")
+
+
+class _Initials(Flowable):
+    """A person's initials in a green circle."""
+    SIZE = 30
+
+    def __init__(self, name: str):
+        super().__init__()
+        words = [w for w in unescape(_printable(name)).split() if w[:1].isalnum()]
+        self.text = "".join(w[0] for w in (words[:1] + words[1:2])).upper()
+
+    def wrap(self, *_):
+        return self.SIZE, self.SIZE
+
+    def draw(self):
+        middle = self.SIZE / 2
+        self.canv.setFillColor(colors.HexColor("#e3f3e6"))
+        self.canv.circle(middle, middle, middle, stroke=0, fill=1)
+        self.canv.setFillColor(GREEN)
+        self.canv.setFont("Helvetica-Bold", 11)
+        self.canv.drawCentredString(middle, middle - 4, self.text)
+
+
+class _Logo(Flowable):
+    """EverApply's evergreen mark, the same shape as the app's favicon.svg."""
+    SIZE = 34
+    LAYERS = (("#a8e6b0", 23, 23, 13), ("#d5f5d9", 18, 36.5, 24.5), ("#ffffff", 13, 50, 36))  # color, left, foot, tip
+
+    def wrap(self, *_):
+        return self.SIZE, self.SIZE
+
+    def draw(self):
+        # The mark spans 10 to 54 of the icon's 64 units, with y going down
+        self.canv.scale(self.SIZE / 44, self.SIZE / 44)
+        self.canv.setLineWidth(6.5)
+        self.canv.setLineCap(1)
+        self.canv.setLineJoin(1)
+        for color, left, foot, tip in self.LAYERS:
+            self.canv.setStrokeColor(colors.HexColor(color))
+            path = self.canv.beginPath()
+            path.moveTo(left - 10, 54 - foot)
+            path.lineTo(22, 54 - tip)
+            path.lineTo(54 - left, 54 - foot)
+            self.canv.drawPath(path)
+
+
 def build_contacts_pdf(result: dict) -> bytes:
-    buffer = BytesIO()
-    doc = SimpleDocTemplate(
-        buffer, pagesize=letter, title="Company contacts",
-        leftMargin=0.75 * inch, rightMargin=0.75 * inch, topMargin=0.75 * inch, bottomMargin=0.75 * inch,
-    )
     base = getSampleStyleSheet()["Normal"]
-    heading = ParagraphStyle("Heading", parent=base, fontSize=18, leading=22, fontName="Helvetica-Bold", spaceAfter=4)
-    small = ParagraphStyle("Small", parent=base, fontSize=9, leading=13, textColor=colors.HexColor("#555555"))
-    section = ParagraphStyle("Section", parent=base, fontSize=11, fontName="Helvetica-Bold", spaceBefore=14, spaceAfter=4)
-    name = ParagraphStyle("Name", parent=base, fontSize=11, leading=15, fontName="Helvetica-Bold", spaceBefore=8)
-    body = ParagraphStyle("Body", parent=base, fontSize=10, leading=15)
 
-    def rule() -> HRFlowable:
-        return HRFlowable(width="100%", thickness=0.5, color=colors.HexColor("#cccccc"), spaceAfter=4)
+    def style(size: float, color=DARK, bold: bool = False, **extra) -> ParagraphStyle:
+        return ParagraphStyle(
+            "contacts", parent=base, fontSize=size, leading=size * 1.4, textColor=color,
+            fontName="Helvetica-Bold" if bold else "Helvetica", **extra,
+        )
 
-    def link(url: str) -> str:
-        return f'<a href={quoteattr(url)} color="#1a5fb4">{_printable(url.removeprefix("https://").removeprefix("www."))}</a>'
+    title, on_green = style(20, colors.white, bold=True), style(9.5, colors.HexColor("#d9efdd"))
+    section = style(9, GRAY, bold=True, spaceBefore=16, spaceAfter=7)
+    name, small, body = style(12, bold=True), style(9, GRAY), style(10)
+    width = PDF_WIDTH - 2 * PDF_MARGIN
+
+    def link(url: str, color: str = LINK) -> str:
+        text = url.removeprefix("https://").removeprefix("www.").rstrip("/")
+        return f'<a href={quoteattr(url)} color="{color}">{_printable(text)}</a>'
 
     def mail(address: str) -> str:
-        return f'<a href={quoteattr("mailto:" + address)} color="#1a5fb4">{_printable(address)}</a>'
+        return f'<a href={quoteattr("mailto:" + address)} color="{LINK}">{_printable(address)}</a>'
 
-    story = [Paragraph(_printable(result["company"]), heading)]
-    for url in (result["website"], result["linkedin"]):
-        if url:
-            story.append(Paragraph(link(url), small))
-    story.append(Paragraph(f"Looked up {datetime.fromisoformat(result['looked_up_at'].replace('Z', '+00:00')):%B %d, %Y}", small))
+    def phone(number: str) -> str:
+        return f'<a href={quoteattr("tel:" + re.sub(r"[^0-9+]", "", number))} color="{LINK}">{_printable(number)}</a>'
 
-    story += [Paragraph("PEOPLE", section), rule()]
+    def chip(text: str, tone: tuple[str, str]) -> str:
+        return f'<font size="8" color="{tone[0]}" backColor="{tone[1]}">&nbsp;{_printable(text)}&nbsp;</font>'
+
+    def details(rows: list[tuple[str, str | None]], table_width: float) -> Table:
+        missing = f'<font color="{FAINT.hexval().replace("0x", "#")}">Not found</font>'
+        table = Table(
+            [[Paragraph(label, small), Paragraph(value or missing, body)] for label, value in rows],
+            colWidths=[50, table_width - 50],
+        )
+        table.setStyle([("VALIGN", (0, 0), (-1, -1), "TOP")] + [(f"{side}PADDING", (0, 0), (-1, -1), 1) for side in ("TOP", "BOTTOM")]
+                       + [(f"{side}PADDING", (0, 0), (-1, -1), 0) for side in ("LEFT", "RIGHT")])
+        return table
+
+    def card(cells: list, widths: list[float], background=colors.white, border=LINE) -> Table:
+        table = Table([cells], colWidths=widths, cornerRadii=[8] * 4, spaceAfter=8)
+        table.setStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), background), ("BOX", (0, 0), (-1, -1), 0.8, border), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            *[(f"{side}PADDING", (0, 0), (-1, -1), 11) for side in ("TOP", "BOTTOM", "LEFT", "RIGHT")],
+        ])
+        return table
+
+    looked_up = datetime.fromisoformat(result["looked_up_at"].replace("Z", "+00:00"))
+    links = "&nbsp;&nbsp;|&nbsp;&nbsp;".join(link(url, "#ffffff") for url in (result["website"], result["linkedin"]) if url)
+    story = [card([[
+        Paragraph(_printable(result["company"]), title),
+        Spacer(1, 3),
+        Paragraph(links, on_green),
+        Paragraph(f"Looked up {looked_up:%B} {looked_up.day}, {looked_up.year}", on_green),
+    ], _Logo()], [width - 56, 56], GREEN, GREEN)]
+
+    story.append(Paragraph("People to contact", section))
     if not result["people"]:
         story.append(Paragraph("No people found. Try the company's general contacts below.", body))
     for person in result["people"]:
-        lines = [Paragraph(_printable(person["name"]), name)]
-        about = " | ".join(filter(None, [person["title"], person["location"]]))
-        if about:
-            lines.append(Paragraph(_printable(about), small))
+        inner = width - 42 - 22
+        about = [Paragraph(_printable(person["name"]), name)]
+        about += [Paragraph(_printable(text), small) for text in (person["title"], person["location"]) if text]
         if person["note"]:
-            lines.append(Paragraph(f"<b>{_printable(person['note'])}</b>", small))
-        lines.append(Paragraph(f"LinkedIn: {link(person['linkedin'])}" if person["linkedin"] else "LinkedIn: not found", body))
+            about.append(Paragraph(chip(person["note"], SURE), small))
+        email = None
         if person["email"]:
-            label = f" ({_printable(person['email_label'])})" if person["email_label"] else ""
-            lines.append(Paragraph(f"Email: {mail(person['email'])}{label}", body))
-        else:
-            lines.append(Paragraph("Email: not found", body))
+            label = person["email_label"]
+            tone = SURE if label in ("Seen online", "Confirmed") else UNSURE
+            email = mail(person["email"]) + (f"&nbsp; {chip(label, tone)}" if label else "")
+        rows = [("LinkedIn", link(person["linkedin"]) if person["linkedin"] else None), ("Email", email)]
         if person["phone"]:
-            lines.append(Paragraph(f"Phone: {_printable(person['phone'])}", body))
-        story.append(KeepTogether(lines))
+            rows.append(("Phone", phone(person["phone"])))
+        story.append(card([_Initials(person["name"]), [*about, Spacer(1, 4), details(rows, inner)]], [42, width - 42]))
 
-    story += [Paragraph("COMPANY", section), rule()]
-    story.append(Paragraph("Email: " + (", ".join(map(mail, result["emails"])) or "not found"), body))
-    story.append(Paragraph("Phone: " + (_printable(", ".join(result["phones"])) or "not found"), body))
+    story.append(Paragraph("The company", section))
+    story.append(card([[details([
+        ("Email", "<br/>".join(map(mail, result["emails"]))),
+        ("Phone", "<br/>".join(map(phone, result["phones"]))),
+    ], width - 22)]], [width]))
 
-    labels = {p["email_label"] for p in result["people"] if p["email_label"] in EMAIL_NOTES}
-    if labels:
-        story += [Paragraph("ABOUT THE EMAILS", section), rule()]
-        story += [Paragraph(f"<b>{label}:</b> {note}", small) for label, note in EMAIL_NOTES.items() if label in labels]
-    doc.build(story)
+    labels = {p["email_label"] for p in result["people"]}
+    notes = [f"<b>{label}:</b> {note}." for label, note in EMAIL_NOTES.items() if label in labels]
+    if notes:
+        story += [Spacer(1, 6), Paragraph("<br/>".join(notes), small)]
+
+    # One page as tall as it needs to be, so nobody has to flip pages on a phone
+    height = 2 * PDF_MARGIN + 20 + sum(
+        item.wrap(width, 10_000)[1] + item.getSpaceBefore() + item.getSpaceAfter() for item in story
+    )
+    buffer = BytesIO()
+    SimpleDocTemplate(
+        buffer, pagesize=(PDF_WIDTH, max(PDF_MIN_HEIGHT, height)), title=f"{result['company']} contacts",
+        leftMargin=PDF_MARGIN - 6, rightMargin=PDF_MARGIN - 6, topMargin=PDF_MARGIN - 6, bottomMargin=PDF_MARGIN - 6,
+    ).build(story)
     return buffer.getvalue()
